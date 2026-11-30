@@ -7,7 +7,8 @@
 #   MIRRORTAP_IMAGE=<그림>   창을 찍는 대신 이 그림을 쓴다.
 #   MIRRORTAP_WIN="번호 x y 너비 높이 [배율]"   창을 찾는 대신 이 값을 쓴다.
 #   MIRRORTAP_IMAGE_AFTER=<그림>   창을 앞으로 부른 뒤의 화면으로 이 그림을 쓴다(그사이 화면이 바뀐 경우를 시험한다).
-#   MIRRORTAP_LOCKCHECK=clear|found|unknown   창 안의 암호 칸 검사의 답으로 이 값을 쓴다(진짜 창이 없으므로).
+#   MIRRORTAP_LOCKCHECK=clear|found|unknown|norun   창 안의 암호 칸 검사의 답으로 이 값을 쓴다(진짜 창이 없으므로).
+#   MIRRORTAP_PERM="accessibility=1 screen=1"   doctor 가 읽는 권한 값으로 이 값을 쓴다(그 맥의 권한에 기대지 않게).
 set -u
 umask 077   # 찍은 그림에는 개인 대화가 보인다. 만든 사람만 읽게 한다.
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -25,8 +26,8 @@ LOCKMSG="iPhone 미러링이 잠겨 있다. 사용자가 맥 로그인 암호를
 die() { echo "$2" >&2; exit "$1"; }
 
 # 경고: 시험용 변수는 연습 방식에서만 받는다. 실제 조작에서 가짜 그림을 받으면 잠금 검사가 그 그림을 보고 통과한다.
-if [ "$DRY" != "1" ] && { [ -n "${MIRRORTAP_IMAGE:-}" ] || [ -n "${MIRRORTAP_WIN:-}" ] || [ -n "${MIRRORTAP_IMAGE_AFTER:-}" ] || [ -n "${MIRRORTAP_LOCKCHECK:-}" ]; }; then
-  die 2 "MIRRORTAP_IMAGE, MIRRORTAP_IMAGE_AFTER, MIRRORTAP_WIN, MIRRORTAP_LOCKCHECK 은 연습 방식(MIRRORTAP_DRY=1)에서만 쓴다. 아무것도 하지 않았다."
+if [ "$DRY" != "1" ] && { [ -n "${MIRRORTAP_IMAGE:-}" ] || [ -n "${MIRRORTAP_WIN:-}" ] || [ -n "${MIRRORTAP_IMAGE_AFTER:-}" ] || [ -n "${MIRRORTAP_LOCKCHECK:-}" ] || [ -n "${MIRRORTAP_PERM:-}" ]; }; then
+  die 2 "MIRRORTAP_IMAGE, MIRRORTAP_IMAGE_AFTER, MIRRORTAP_WIN, MIRRORTAP_LOCKCHECK, MIRRORTAP_PERM 은 연습 방식(MIRRORTAP_DRY=1)에서만 쓴다. 아무것도 하지 않았다."
 fi
 
 # 임시 파일로 만든 뒤 옮긴다. 만들다 실패한 반쪽 프로그램이 남지 않게 한다.
@@ -75,6 +76,14 @@ need_win() {
     1) die 1 "iPhone 미러링 창이 화면에 없다. 사용자가 iPhone 미러링 앱을 켜고 아이폰에 연결해야 한다.";;
     *) die 1 "iPhone 미러링 창의 위치나 화면 배율을 읽지 못했다. 아무것도 하지 않았다.";;
   esac
+}
+
+# 미러링 창의 맨 위 띠(창 좌표로 36)는 폰 화면이 아니라 창의 도구 막대 자리다. 마우스가 가면 홈 화면 단추 같은 것이 뜬다.
+# 폰을 누르려는 좌표가 이 띠에 있으면 거절한다. 도구 막대의 단추가 대신 눌리기 때문이다. 홈 화면은 home 명령으로 간다.
+# (세로 창 너비 316 에서 잰 값이다. 폰 화면은 그림에서 위에서 75픽셀쯤부터 시작한다.)
+CHROME=36
+need_phone_area() {
+  [ "$2" -ge $((CHROME * WS)) ] || die 2 "좌표가 창의 도구 막대 자리다: $1,$2 (그림에서 위쪽 $((CHROME * WS))픽셀은 폰 화면이 아니다). 아무것도 하지 않았다. 홈 화면은 home 명령으로 간다."
 }
 
 # 그림 좌표가 그림 안에 있는지 본다. 밖이면 거절한다.
@@ -183,6 +192,8 @@ bail() { front_end; die "$1" "$2"; }
 
 # 경고: 잠금 화면에서 글자를 치면 맥 암호 칸에 들어간다. 조작 전에 잠금을 본다.
 # 잠겼거나, 잠겼는지 정할 수 없으면 하지 않는다.
+# 조작 명령은 이 검사를 두 번 한다. 첫 번째는 창을 앞으로 부르기 전이다: 잠겨 있으면 사람이 쓰던 앱을 건드리지 않고 끝낸다.
+# 두 번째는 부른 뒤(front_begin 의 끝)다: 부르는 사이 잠금 화면이 떴을 수 있다.
 require_unlocked() {
   # 연습 방식에서 볼 그림이 없으면 건너뛴다.
   [ "$DRY" = "1" ] && [ -z "${MIRRORTAP_IMAGE:-}" ] && return 0
@@ -304,7 +315,8 @@ case "$1" in
     "$ACT" front;;
   doctor)
     # 준비가 됐는지 본다. 아무것도 누르지 않는다.
-    perm="$("$ACT" perm)"; rc=0
+    if [ -n "${MIRRORTAP_PERM:-}" ]; then perm="$MIRRORTAP_PERM"; else perm="$("$ACT" perm)"; fi
+    rc=0
     case "$perm" in *accessibility=1*) echo "됨    손쉬운 사용 권한";; *) echo "안 됨 손쉬운 사용 권한: 시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용"; rc=9;; esac
     case "$perm" in *screen=1*) echo "됨    화면 기록 권한";; *) echo "안 됨 화면 기록 권한: 시스템 설정 > 개인정보 보호 및 보안 > 화면 및 시스템 오디오 녹음"; rc=9;; esac
     find_win; case $? in
@@ -377,7 +389,7 @@ case "$1" in
     # 좌표는 shot 으로 찍은 그림의 픽셀 좌표다. 그림은 창 크기에 배율을 곱한 크기다.
     [ $# -eq 3 ] || die 2 "쓰는 법: mirrortap tap <그림 x> <그림 y>"
     need_int "$2" "$3"
-    need_win; need_inside "$2" "$3"; require_unlocked; front_begin
+    need_win; need_inside "$2" "$3"; need_phone_area "$2" "$3"; require_unlocked; front_begin
     act click "$((WX + $2 / WS))" "$((WY + $3 / WS))"; finish $?;;
   tap-text)
     # 화면에서 글을 찾아 그 가운데를 누른다. 줄 전체가 그 글과 똑같을 때만 누른다.
@@ -411,7 +423,7 @@ case "$1" in
       exit 7
     fi
     IFS=$'\t' read -r tx ty _ _ ttext <<< "$(printf '%s\n' "$HITS" | sed -n "${nth:-1}p")"
-    need_int "$tx" "$ty"
+    need_int "$tx" "$ty"; need_phone_area "$tx" "$ty"
     front_begin
     # 글자를 읽은 뒤 창을 앞으로 부르는 사이 화면이 바뀌었을 수 있다. 다시 읽어 그 글이 같은 자리(20픽셀 안)에 있을 때만 누른다.
     if [ "$DRY" != "1" ] || [ -n "${MIRRORTAP_IMAGE:-}" ]; then
@@ -426,7 +438,7 @@ case "$1" in
     [ $# -ge 3 ] && [ $# -le 4 ] || die 2 "쓰는 법: mirrortap press <그림 x> <그림 y> [ms]"
     ms="${4:-800}"; need_int "$2" "$3" "$ms"
     [ "$ms" -ge 100 ] && [ "$ms" -le 5000 ] || die 2 "ms 는 100 에서 5000 사이다: $ms"
-    need_win; need_inside "$2" "$3"; require_unlocked; front_begin
+    need_win; need_inside "$2" "$3"; need_phone_area "$2" "$3"; require_unlocked; front_begin
     act press "$((WX + $2 / WS))" "$((WY + $3 / WS))" "$ms"; finish $?;;
   home)
     # 마우스를 창 위쪽에 올리면 도구 막대가 뜬다. 그 안의 홈 화면 단추를 누른다.
@@ -465,7 +477,7 @@ case "$1" in
       *) die 2 "$SW";;
     esac
     need_win
-    [ -z "$sx" ] || need_inside "$sx" "$sy"
+    [ -z "$sx" ] || { need_inside "$sx" "$sy"; need_phone_area "$sx" "$sy"; }
     require_unlocked; front_begin
     # 기본 자리는 창 가운데다.
     if [ -n "$sx" ]; then px=$((WX + sx / WS)); py=$((WY + sy / WS)); else px=$((WX + WW / 2)); py=$((WY + WH / 2)); fi

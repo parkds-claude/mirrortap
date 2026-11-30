@@ -22,13 +22,20 @@ func num(_ i: Int) -> Double {
     return v
 }
 // 누른 채 프로그램이 끊기면 맥의 마우스가 눌린 상태로 남는다. 끊길 때 '손 뗌' 신호를 보낸다.
+// 시험용. true 면 신호를 보내지 않고 센다(act inttest). 끊김 처리를 신호 없이 시험하려는 것이다.
+var sinkOnly = false
+var sunk = 0
+func send(_ e: CGEvent?) {
+    if sinkOnly { sunk += 1 } else { e?.post(tap: .cghidEventTap) }
+}
 var mouseIsDown = false
 var mouseDownAt = CGPoint.zero
 func mouse(_ t: CGEventType, _ p: CGPoint) {
-    if t == .leftMouseDown { mouseIsDown = true; mouseDownAt = p }
+    // 누르는 신호 바로 앞에서 끊김 표시를 본다. 느린 검사 도중에 끊겼으면 누르지 않고 끝낸다.
+    if t == .leftMouseDown { stopIfInterrupted(); mouseIsDown = true; mouseDownAt = p }
     let e = CGEvent(mouseEventSource: src, mouseType: t, mouseCursorPosition: p, mouseButton: .left)!
     e.flags = []   // 사람이 Control 을 누르고 있어도 누르기가 오른쪽 누르기로 바뀌지 않게 한다
-    e.post(tap: .cghidEventTap)
+    send(e)
     if t == .leftMouseUp { mouseIsDown = false }
 }
 // 신호 처리 안에서는 CoreGraphics 나 usleep 을 부르면 안 된다(멈춤이 날 수 있다). 여기서는 표시만 세운다.
@@ -43,16 +50,11 @@ var keysSent = 0
 var typedSoFar = 0, typedTotal = 0   // type 이 지금까지 친 글자 수와 전체 글자 수
 func stopIfInterrupted() {
     if interrupted == 0 { return }
-    for code in heldKeys.reversed() {
-        let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)
-        e?.flags = []
-        e?.post(tap: .cghidEventTap)
-    }
-    heldKeys.removeAll()
+    releaseHeldKeys()
     if mouseIsDown {
         let e = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: mouseDownAt, mouseButton: .left)
         e?.flags = []
-        e?.post(tap: .cghidEventTap)
+        send(e)
         mouseIsDown = false
         usleep(100_000)
     }
@@ -88,12 +90,16 @@ func frontProblem(front: String, typed: Int, total: Int) -> (Int32, String)? {
     }
     return (4, "맨 앞 앱이 iPhone 미러링이 아니다(\(front)). 아무 글자도 치지 않았다.")
 }
+// 마우스 신호를 보내도 되는지 맨 앞 앱으로 본다. 되면 nil. 시험할 수 있게 따로 둔다.
+func mouseFrontProblem(_ front: String) -> String? {
+    front == mirroringBundle ? nil : "맨 앞 앱이 iPhone 미러링이 아니다(\(front))."
+}
 // 누르고 있는 키를 모두 뗀다. 실패해서 끝낼 때 쓴다.
 func releaseHeldKeys() {
     for code in heldKeys.reversed() {
         let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)
         e?.flags = []
-        e?.post(tap: .cghidEventTap)
+        send(e)
     }
     heldKeys.removeAll()
 }
@@ -113,7 +119,8 @@ func postKey(_ code: CGKeyCode, down: Bool, flags: CGEventFlags, unicode: [UniCh
     if let u = unicode { e.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u) }
     e.flags = flags
     if down {
-        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?"
+        stopIfInterrupted()   // 누르는 신호 바로 앞에서 끊김 표시를 본다
+        let front = sinkOnly ? mirroringBundle : (NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?")
         if front != mirroringBundle {
             let partial = keysSent > 0
             releaseHeldKeys()
@@ -122,7 +129,7 @@ func postKey(_ code: CGKeyCode, down: Bool, flags: CGEventFlags, unicode: [UniCh
         }
         heldKeys.append(code); keysSent += 1
     }
-    e.post(tap: .cghidEventTap)
+    send(e)
     if !down, let i = heldKeys.lastIndex(of: code) { heldKeys.remove(at: i) }
 }
 // 보조 키를 진짜 키 신호로 누른 채 키 하나를 누른다. 표시값(flags)만 붙이면 미러링이 버린다는 기록이 있다.
@@ -140,10 +147,15 @@ func keyTap(_ code: CGKeyCode) {
 // 경고: 마우스 신호는 그 자리의 맨 위 창으로 간다. 맨 위 창이 iPhone 미러링이 아니면 보내지 않는다.
 // 2026-11-30 에 다른 앱 창이 미러링 창을 덮은 것을 모르고 눌러서 누르기 3번이 그 앱에 닿았다.
 // 창 목록은 앞에서 뒤 순서다. 미러링 창을 만나기 전에 다른 앱의 창이 그 자리를 덮고 있으면 거절한다.
-// 건너뛰는 것은 둘뿐이다: 미러링 앱 자신의 떠 있는 조각(도구 막대), 그리고 아래 두 앱이 띄운 떠 있는 창 가운데
-// 미러링 창의 보이는 부분을 통째로 덮는 것. 두 앱은 화면 전체에 투명 막을 늘 띄워 둔다.
-// 이 목록을 늘리는 길(환경 변수 같은 것)은 두지 않는다. 누르기를 받는 창을 건너뛰게 되면 신호가 그 창으로 간다.
+// 건너뛰는 것은 하나뿐이다: Dock 이나 창 관리자가 Dock 층(layer 20)에 띄운 창 가운데 미러링 창의 보이는 부분을 통째로 덮는 것.
+// 두 앱은 그 층에 화면 전체의 투명 막을 늘 띄워 둔다. 이것까지 거절하면 어떤 누르기도 할 수 없다.
+// 그 창이 정말 누르기를 받지 않는지는 알 수 없다. 그래서 맨 앞 앱 검사를 함께 한다(requireMirroringAt).
+// Launchpad 나 Mission Control 이 떠 있으면 맨 앞 앱이 미러링이 아니므로 거기서 거절된다.
+// 투명도가 0 인 창도 건너뛰지 않는다. 보이지 않아도 누르기를 받을 수 있다.
+// 미러링 앱 자신의 떠 있는 조각도 건너뛰지 않는다. 폰 화면이 아니라 그 조각이 눌리기 때문이다.
+// 이 목록을 늘리는 길(환경 변수 같은 것)은 두지 않는다.
 let passThrough: Set<String> = ["com.apple.dock", "com.apple.WindowManager"]
+let dockLayer = 20
 func rectOf(_ w: [String: Any]) -> CGRect? {
     guard let b = w["kCGWindowBounds"] as? [String: Any] else { return nil }
     return CGRect(x: (b["X"] as? NSNumber)?.doubleValue ?? 0, y: (b["Y"] as? NSNumber)?.doubleValue ?? 0,
@@ -164,15 +176,14 @@ func coverReason(_ wl: [[String: Any]], _ p: CGPoint, screens: [CGRect] = [], bu
     for w in wl {
         guard let r = rectOf(w) else { continue }
         if !r.contains(p) { continue }
-        if ((w["kCGWindowAlpha"] as? NSNumber)?.doubleValue ?? 1) <= 0 { continue }
         let layer = (w["kCGWindowLayer"] as? NSNumber)?.intValue ?? 0
         let bundle = bundleOf((w["kCGWindowOwnerPID"] as? NSNumber)?.int32Value ?? 0)
         if bundle == mirroringBundle {
             if layer == 0 { return nil }   // 미러링 창이 그 자리의 맨 위다
-            continue                       // 미러링 앱의 도구 막대 같은 떠 있는 조각
+            return "그 자리(\(Int(p.x)),\(Int(p.y)))를 iPhone 미러링의 떠 있는 조각이 덮고 있다(layer \(layer)). 폰 화면이 아니다."
         }
-        // 목록의 앱이라도 미러링 창을 통째로 덮는 막만 건너뛴다. Dock 막대처럼 작은 창은 누르기를 받는다.
-        if layer != 0 && passThrough.contains(bundle) && r.contains(mirrorRect) { continue }
+        // Dock 층의 창이 미러링 창의 보이는 부분을 통째로 덮을 때만 건너뛴다. Dock 막대처럼 작은 창은 누르기를 받는다.
+        if layer == dockLayer && passThrough.contains(bundle) && r.contains(mirrorRect) { continue }
         return "그 자리(\(Int(p.x)),\(Int(p.y)))를 다른 창이 덮고 있다(\(bundle), layer \(layer))."
     }
     return "그 자리(\(Int(p.x)),\(Int(p.y)))에 미러링 창이 없다."
@@ -188,6 +199,9 @@ func requireMirroringAt(_ p: CGPoint, moved: Bool = false) {
     let tail = moved ? " 마우스는 그 자리로 옮겼지만 누르지 않았다." : " 마우스 신호를 보내지 않았다."
     requireAccessibility()
     if let why = liveCoverReason(p) { fail(why + tail, 5) }
+    // 맨 앞 앱도 본다. Launchpad 나 Mission Control 이 떠 있으면 맨 앞 앱이 미러링이 아니다.
+    if let why = mouseFrontProblem(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?") { fail(why + tail, 5) }
+    stopIfInterrupted()
 }
 // 쓸어 넘기기의 스크롤 신호를 만든다. 10걸음으로 나누고, 나눈 나머지는 마지막 걸음에 더한다.
 // 경고: 걸음마다 자리(location)를 박는다. 박지 않으면 신호가 그때의 마우스 자리로 간다.
@@ -256,7 +270,7 @@ func lookAtMirroringLock() -> LockLook? {
 func requireNoPasswordField(sent: String, partial: Bool = false) {
     let code: Int32 = partial ? 10 : 8
     switch lookAtMirroringLock() {
-    case .some(.clear): return
+    case .some(.clear): stopIfInterrupted(); return
     case .none:
         releaseHeldKeys()
         fail("iPhone 미러링 앱이 켜져 있지 않다. " + sent, partial ? 10 : 1)
@@ -268,7 +282,7 @@ func requireNoPasswordField(sent: String, partial: Bool = false) {
         fail("iPhone 미러링 창의 구조를 다 읽지 못해서 잠겼는지 알 수 없다. " + sent, code)
     }
 }
-guard a.count >= 2 else { fail("쓰는 법: act where|front|perm|lockcheck|covertest|fronttest|axtest|scrolltest|restore|hover|click|press|scroll|type|key") }
+guard a.count >= 2 else { fail("쓰는 법: act where|front|perm|lockcheck|covertest|fronttest|axtest|scrolltest|inttest|restore|hover|click|press|scroll|type|key") }
 switch a[1] {
 case "where":
     let l = CGEvent(source: nil)!.location
@@ -277,9 +291,35 @@ case "front":
     print(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?")
 case "fronttest":
     // 쓰는 법: act fronttest <맨 앞 앱의 식별 이름> <친 글자 수> <전체 글자 수>   신호를 보내지 않는다.
-    guard a.count == 5 else { fail("쓰는 법: act fronttest <식별 이름> <친 글자 수> <전체 글자 수>") }
+    // act fronttest <식별 이름> mouse 는 마우스 신호의 판정을 본다.
+    if a.count == 4, a[3] == "mouse" {
+        if let why = mouseFrontProblem(a[2]) { fail(why, 5) }
+        print("ok"); exit(0)
+    }
+    guard a.count == 5 else { fail("쓰는 법: act fronttest <식별 이름> <친 글자 수> <전체 글자 수>  또는  act fronttest <식별 이름> mouse") }
     if let (code, why) = frontProblem(front: a[2], typed: Int(num(3)), total: Int(num(4))) { fail(why, code) }
     print("ok")
+case "inttest":
+    // 쓰는 법: act inttest mouse|key|scroll|held   끊김 처리를 본다. 신호를 보내지 않고 센다(sinkOnly).
+    // 끊김 표시가 선 뒤에는 누르는 신호가 하나도 나가면 안 된다. held 는 키를 누른 채 끊긴 경우다: 떼는 신호만 나가야 한다.
+    guard a.count == 3 else { fail("쓰는 법: act inttest mouse|key|scroll|held") }
+    sinkOnly = true
+    let p = CGPoint(x: 10, y: 10)
+    switch a[2] {
+    case "mouse": interrupted = 1; mouse(.leftMouseDown, p)
+    case "key": interrupted = 1; postKey(0, down: true, flags: [])
+    case "scroll": interrupted = 1; for e in scrollEvents(p, 0, -100) { stopIfInterrupted(); send(e) }
+    case "held":
+        postKey(55, down: true, flags: .maskCommand); postKey(18, down: true, flags: .maskCommand)
+        let before = sunk      // 누르는 신호 2개
+        interrupted = 1
+        // 끊기면 떼는 신호 2개만 더 나가야 한다. atexit 로 센 값을 찍는다.
+        atexit { print("released=\(sunk - 2) held=\(heldKeys.count)") }
+        _ = before
+        stopIfInterrupted()
+    default: fail("쓰는 법: act inttest mouse|key|scroll|held")
+    }
+    print("sent=\(sunk)")   // 여기 오면 끊김을 놓친 것이다
 case "scrolltest":
     // 쓰는 법: act scrolltest <x> <y> <dx> <dy>   만들 스크롤 신호의 자리와 양을 찍는다. 신호를 보내지 않는다.
     let p = CGPoint(x: num(2), y: num(3))
@@ -397,7 +437,8 @@ case "scroll":
     for (i, e) in events.enumerated() {
         // 걸음마다 그 자리의 맨 위 창을 다시 본다. 도중에 다른 창이 덮으면 남은 걸음을 보내지 않는다.
         if i > 0, let why = liveCoverReason(p) { fail(why + " 쓸어 넘기기를 \(events.count) 걸음 가운데 \(i) 걸음에서 멈췄다.", 11) }
-        e.post(tap: .cghidEventTap)
+        stopIfInterrupted()   // 걸음마다 끊김 표시를 본다
+        send(e)
         nap(20_000)
     }
     nap(300_000)
