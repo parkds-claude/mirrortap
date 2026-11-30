@@ -54,16 +54,16 @@ expect "가림: Dock 의 투명 막은 통과" 0 bin/act covertest 100 100 "com.
 expect "가림: Dock 의 보통 창은 거절" 5 bin/act covertest 100 100 "com.apple.dock:0:0:0:2048:1152" "$M:0:0:0:300:600"
 expect "가림: 미러링의 도구 막대 조각은 통과" 0 bin/act covertest 100 20 "$M:3:0:0:300:40" "$M:0:0:0:300:600"
 expect "가림: 미러링 창 밖은 거절" 5 bin/act covertest 900 900 "$M:0:0:0:300:600"
+expect "가림: Dock 의 작은 막대가 덮으면 거절" 5 bin/act covertest 100 590 "com.apple.dock:20:0:560:2048:80" "$M:0:0:0:300:600"
+expect "가림: 미러링 창을 다 덮지 않는 막은 거절" 5 bin/act covertest 100 100 "com.apple.dock:20:0:0:200:1152" "$M:0:0:0:300:600"
 expect "가림: 사람이 허락한 막은 통과" 0 env MIRRORTAP_PASS_THROUGH=com.x.big bin/act covertest 100 100 "com.x.big:25:0:0:2048:1152" "$M:0:0:0:300:600"
 expect "숫자가 아닌 좌표는 거절" 2 bin/act click nan 1
 expect "너무 큰 좌표는 거절" 2 bin/act click 999999999 1
 expect "모르는 신호 명령은 거절" 2 bin/act explode
-if [ "$(bin/act front)" = "com.apple.ScreenContinuity" ]; then
-  echo "건너뜀  맨 앞 앱 검사 (지금 맨 앞 앱이 iPhone 미러링이다)"
-else
-  expect "맨 앞 앱이 미러링이 아니면 글자를 치지 않음" 4 bin/act type x
-  expect "맨 앞 앱이 미러링이 아니면 키를 누르지 않음" 4 bin/act key return
-fi
+# 맨 앞 앱 판정 (가짜 값. 신호를 보내지 않는다. 진짜 맨 앞 앱에 기대지 않는다)
+expect "맨 앞 앱: 미러링이면 통과" 0 bin/act fronttest com.apple.ScreenContinuity 0 5
+expect "맨 앞 앱: 다른 앱이면 아무것도 치지 않음" 4 bin/act fronttest com.x.other 0 5
+expect "맨 앞 앱: 치다가 바뀌면 일부 보냄" 10 bin/act fronttest com.x.other 3 5
 
 # 3. 글자 읽기 (가짜 화면 그림, 자리 차이 15픽셀 안)
 if true; then
@@ -116,6 +116,12 @@ has  "글 찾기" "카카오톡" dry find "카카오"
 expect "글 찾기: 없으면 종료값 6" 6 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-screen.png" ./mirrortap find "없는글자"
 has  "글자 읽기 JSON" '"items"' dry text --json
 same "상태: 열림" "ok" dry state
+has  "홈: 확인한 창 크기에서는 도구 막대의 단추를 누름" "연습: act click 1240 119" dry home
+WINSPEC="1 1000 100 400 880 2" same "홈: 창 크기가 다르면 단축키" "연습: act key home" dry home
+WINSPEC="1 1000 100 695 316 2" same "홈: 가로 화면이면 단축키" "연습: act key home" dry home
+same "기다리기: 멈춘 화면" "ok" dry wait
+has  "점검 명령이 권한을 알려 줌" "손쉬운 사용 권한" dry doctor
+expect "창 값이 이상하면 거절" 1 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 7" ./mirrortap tap 10 10
 same "쓸어 넘기기: 숫자 하나는 세기" "연습: act scroll 1158 447 0 -500" dry swipe up 500
 same "쓸어 넘기기: 숫자 둘은 자리" "연습: act scroll 1050 150 0 400" dry swipe down 100 100
 expect "쓸어 넘기기: 음수 세기는 거절" 2 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" ./mirrortap swipe up -400
@@ -146,6 +152,25 @@ expect "잠금: 홈 거절" 8 "${LOCK[@]}" home
 expect "잠금: 글자로 누르기 거절" 8 "${LOCK[@]}" tap-text "암호"
 expect "잠금: 단축키 거절" 8 "${LOCK[@]}" key home
 
+# 6-1. 글자를 읽지 못한 화면: 잠겼는지 모른다. 모르면 하지 않는다.
+BLANK="$(mktemp -d "${TMPDIR:-/tmp}/mirrortap-test.XXXXXX")"
+bin/ocr --mark 5 5 "$FX/fake-screen.png" "$BLANK/x.png" >/dev/null 2>&1   # 그림 만들기 도구가 도는지 본다
+sips -z 40 40 "$FX/fake-screen.png" --out "$BLANK/blank.png" >/dev/null 2>&1   # 글자를 읽을 수 없게 줄인 그림
+UNK=(env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$BLANK/blank.png" ./mirrortap)
+expect "모름: state 는 종료값 8" 8 "${UNK[@]}" state
+has    "모름: state 는 unknown 이라고 함" "unknown" "${UNK[@]}" state
+expect "모름: 누르기 거절" 8 "${UNK[@]}" tap 10 10
+expect "모름: 글자 치기 거절" 8 "${UNK[@]}" type "abc"
+rm -rf "${BLANK:?}"
+
+# 6-2. 창을 앞으로 부르는 사이 화면이 바뀐 경우 (부른 뒤의 화면을 다른 그림으로 준다)
+AFTER=(env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-screen.png")
+expect "그사이 잠기면 누르지 않음" 8 "${AFTER[@]}" MIRRORTAP_IMAGE_AFTER="$FX/fake-locked.png" ./mirrortap tap 100 100
+expect "그사이 잠기면 치지 않음" 8 "${AFTER[@]}" MIRRORTAP_IMAGE_AFTER="$FX/fake-locked.png" ./mirrortap type "abc"
+expect "그사이 글이 사라지면 누르지 않음" 6 "${AFTER[@]}" MIRRORTAP_IMAGE_AFTER="$FX/fake-dup.png" ./mirrortap tap-text "보내기"
+expect "그사이 화면이 그대로면 누름" 0 "${AFTER[@]}" MIRRORTAP_IMAGE_AFTER="$FX/fake-screen.png" ./mirrortap tap-text "보내기"
+expect "연습 방식이 아니면 부른 뒤 그림을 거절" 2 env MIRRORTAP_IMAGE_AFTER="$FX/fake-screen.png" ./mirrortap tap 10 10
+
 # 7. 자리 표시와 조작 뒤 찍기
 T="$(mktemp -d "${TMPDIR:-/tmp}/mirrortap-test.XXXXXX")"
 dry mark 498 699 "$T/mark.png" >/dev/null 2>&1; [ -s "$T/mark.png" ] && ok "자리 표시 그림이 생김" || bad "자리 표시 그림이 없음"
@@ -153,6 +178,11 @@ expect "자리 표시: 그림 밖 좌표는 거절" 2 env MIRRORTAP_DRY=1 MIRROR
 dry tap 200 400 --shot "$T/after.png" >/dev/null 2>&1; [ -s "$T/after.png" ] && ok "조작 뒤 찍기 그림이 생김" || bad "조작 뒤 찍기 그림이 없음"
 expect "--shot 뒤에 경로가 없으면 거절" 2 env MIRRORTAP_DRY=1 ./mirrortap tap 1 1 --shot
 [ "$(stat -f '%Lp' "$T/after.png")" = "600" ] && ok "찍은 그림은 만든 사람만 읽음" || bad "찍은 그림의 권한이 600 이 아님"
+( umask 022; : > "$T/old.png" ); chmod 644 "$T/old.png"
+dry shot "$T/old.png" >/dev/null 2>&1; [ "$(stat -f '%Lp' "$T/old.png")" = "600" ] && ok "이미 있던 누구나 읽는 파일에 찍어도 권한은 600" || bad "이미 있던 파일의 권한이 600 이 아님"
+dry mark 498 699 "$T/old.png" >/dev/null 2>&1; [ "$(stat -f '%Lp' "$T/old.png")" = "600" ] && ok "자리 표시 그림의 권한도 600" || bad "자리 표시 그림의 권한이 600 이 아님"
+P="$(dry shot 2>/dev/null)"; case "$P" in */mirrortap-shot.*/shot.png) ok "경로를 안 주면 새 임시 폴더에 찍음";; *) bad "기본 경로가 이상함: $P";; esac
+[ -n "$P" ] && rm -rf "$(dirname "$P")"
 rm -rf "${T:?}"
 
 echo "----"

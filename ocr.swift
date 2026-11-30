@@ -66,7 +66,7 @@ for ob in req.results ?? [] {
     if let q = findQuery {
         let s = top.string
         if findExact {
-            if s.trimmingCharacters(in: .whitespaces) == q { items.append(item(ob.boundingBox, s)) }
+            if s.trimmingCharacters(in: .whitespaces) == q.trimmingCharacters(in: .whitespaces) { items.append(item(ob.boundingBox, s)) }
             continue
         }
         // 줄 안에서 그 글이 나오는 곳마다 그 글만의 상자를 구한다. 줄의 가운데가 아니라 글의 가운데를 누르게 하려는 것이다.

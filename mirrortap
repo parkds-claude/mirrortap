@@ -6,6 +6,7 @@
 #   MIRRORTAP_DRY=1          신호를 보내지 않는다. 무엇을 할지만 찍는다. 창을 앞으로 부르지 않는다.
 #   MIRRORTAP_IMAGE=<그림>   창을 찍는 대신 이 그림을 쓴다.
 #   MIRRORTAP_WIN="번호 x y 너비 높이 [배율]"   창을 찾는 대신 이 값을 쓴다.
+#   MIRRORTAP_IMAGE_AFTER=<그림>   창을 앞으로 부른 뒤의 화면으로 이 그림을 쓴다(그사이 화면이 바뀐 경우를 시험한다).
 set -u
 umask 077   # 찍은 그림에는 개인 대화가 보인다. 만든 사람만 읽게 한다.
 DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -23,8 +24,8 @@ LOCKMSG="iPhone 미러링이 잠겨 있다. 사용자가 맥 로그인 암호를
 die() { echo "$2" >&2; exit "$1"; }
 
 # 경고: 시험용 변수는 연습 방식에서만 받는다. 실제 조작에서 가짜 그림을 받으면 잠금 검사가 그 그림을 보고 통과한다.
-if [ "$DRY" != "1" ] && { [ -n "${MIRRORTAP_IMAGE:-}" ] || [ -n "${MIRRORTAP_WIN:-}" ]; }; then
-  die 2 "MIRRORTAP_IMAGE 와 MIRRORTAP_WIN 은 연습 방식(MIRRORTAP_DRY=1)에서만 쓴다. 아무것도 하지 않았다."
+if [ "$DRY" != "1" ] && { [ -n "${MIRRORTAP_IMAGE:-}" ] || [ -n "${MIRRORTAP_WIN:-}" ] || [ -n "${MIRRORTAP_IMAGE_AFTER:-}" ]; }; then
+  die 2 "MIRRORTAP_IMAGE, MIRRORTAP_IMAGE_AFTER, MIRRORTAP_WIN 은 연습 방식(MIRRORTAP_DRY=1)에서만 쓴다. 아무것도 하지 않았다."
 fi
 
 # 임시 파일로 만든 뒤 옮긴다. 만들다 실패한 반쪽 프로그램이 남지 않게 한다.
@@ -47,22 +48,30 @@ need_int() {
   done
 }
 
+is_int() { [[ "$1" =~ ^-?(0|[1-9][0-9]{0,4})$ ]]; }
+
+# 미러링 창을 찾아 WID WX WY WW WH WS 에 담는다. 스스로 끝내지 않는다: 0 찾음, 1 창 없음, 2 값이 이상함.
+# (창을 앞으로 부른 뒤에도 부르므로, 끝내는 일은 부른 쪽이 되돌리기와 함께 한다.)
 find_win() {
+  local v
+  WID=""
   if [ -n "${MIRRORTAP_WIN:-}" ]; then
     read -r WID WX WY WW WH WS <<< "$MIRRORTAP_WIN"
-    WS="${WS:-2}"
-    need_int "$WID" "$WX" "$WY" "$WW" "$WH" "$WS"
   else
-    WID=""
     read -r WID WX WY WW WH WS < <("$WIN") || true
     [ -n "${WID:-}" ] || return 1
-    WS="${WS:-2}"
   fi
+  WS="${WS:-2}"
+  for v in "$WID" "$WX" "$WY" "$WW" "$WH" "$WS"; do is_int "$v" || return 2; done
   # 배율: 그림 좌표 = 창 좌표 x 배율. 레티나 화면은 2, 일반 화면은 1 이다.
-  [ "$WS" -ge 1 ] && [ "$WS" -le 3 ] || die 1 "화면 배율이 이상하다: $WS"
+  [ "$WS" -ge 1 ] && [ "$WS" -le 3 ] && [ "$WW" -ge 1 ] && [ "$WH" -ge 1 ] || return 2
 }
 need_win() {
-  find_win || die 1 "iPhone 미러링 창이 화면에 없다. 사용자가 iPhone 미러링 앱을 켜고 아이폰에 연결해야 한다."
+  find_win; case $? in
+    0) ;;
+    1) die 1 "iPhone 미러링 창이 화면에 없다. 사용자가 iPhone 미러링 앱을 켜고 아이폰에 연결해야 한다.";;
+    *) die 1 "iPhone 미러링 창의 위치나 화면 배율을 읽지 못했다. 아무것도 하지 않았다.";;
+  esac
 }
 
 # 그림 좌표가 그림 안에 있는지 본다. 밖이면 거절한다.
@@ -73,82 +82,118 @@ need_inside() {
 
 # 창을 그림으로 찍는다. 소리가 없고 창을 앞으로 부르지 않는다.
 capture() {
+  if [ "$PHASE" = "after" ] && [ -n "${MIRRORTAP_IMAGE_AFTER:-}" ]; then cp -- "$MIRRORTAP_IMAGE_AFTER" "$1"; return $?; fi
   if [ -n "${MIRRORTAP_IMAGE:-}" ]; then cp -- "$MIRRORTAP_IMAGE" "$1"; return $?; fi
   screencapture -x -o -l "$WID" "$1" 2>/dev/null && return 0
   sleep 0.5   # 창이 바뀌는 순간에는 한 번 실패할 수 있다
   screencapture -x -o -l "$WID" "$1" 2>/dev/null
 }
 
+# 창을 찍어 사용자가 준 경로에 둔다. 먼저 만든 사람만 읽는 임시 파일에 찍고 옮긴다.
+# 그 경로에 이미 누구나 읽는 파일이 있어도, 옮긴 뒤의 권한은 600 이다.
+save_shot() {
+  tmpdir
+  capture "$TMPD/out.png" || return 1
+  chmod 600 "$TMPD/out.png" && mv -f -- "$TMPD/out.png" "$1"
+}
+
+PHASE="before"
 TMPD=""
 tmpdir() { [ -n "$TMPD" ] || { TMPD="$(mktemp -d "${TMPDIR:-/tmp}/mirrortap.XXXXXX")" || die 1 "임시 폴더를 만들지 못했다."; trap 'rm -rf "$TMPD"' EXIT; }; }
 
 # 지금 화면의 글자를 읽어 OCRTXT 에 담는다. 한 줄은 "x<탭>y<탭>너비<탭>높이<탭>글" 이다.
+# 0 됨, 1 창을 찍지 못함, 2 글자 읽기 프로그램이 실패함.
 ocr_now() {
   tmpdir
   capture "$TMPD/ocr.png" || return 1
-  OCRTXT="$("$OCR" "$TMPD/ocr.png")" || { rm -f "$TMPD/ocr.png"; return 1; }
+  OCRTXT="$("$OCR" "$TMPD/ocr.png")" || { rm -f "$TMPD/ocr.png"; return 2; }
   rm -f "$TMPD/ocr.png"
 }
 
 # 지금 화면에서 글을 찾아 HITS 에 담는다. 한 줄은 "x<탭>y<탭>너비<탭>높이<탭>그 줄의 글" 이다.
 # x, y 는 줄이 아니라 찾는 글의 가운데다. 찾는 글은 ocr 프로그램에 인자 그대로 넘긴다(awk 를 거치면 \ 가 바뀐다).
+# 0 됨(못 찾으면 HITS 가 빈다), 1 창을 찍지 못함, 2 글자 읽기 프로그램이 실패함.
 find_now() {
   tmpdir
   capture "$TMPD/find.png" || return 1
-  if [ "$2" = "exact" ]; then HITS="$("$OCR" --find "$1" "$TMPD/find.png" --exact)"; else HITS="$("$OCR" --find "$1" "$TMPD/find.png")"; fi
-  local rc=$?
+  local rc=0
+  if [ "$2" = "exact" ]; then HITS="$("$OCR" --find "$1" "$TMPD/find.png" --exact)" || rc=2
+  else HITS="$("$OCR" --find "$1" "$TMPD/find.png")" || rc=2; fi
   rm -f "$TMPD/find.png"
   return $rc
 }
+# 읽기 실패의 까닭을 글로 바꾼다.
+read_fail() { if [ "$1" = "1" ]; then echo "창을 찍지 못했다."; else echo "창은 찍었지만 글자를 읽지 못했다."; fi; }
 
 # 잠금 화면이면 0. 미러링 창이 맥 로그인 암호를 묻는 상태다. 한국어와 영어 글귀만 안다.
 looks_locked() {
   printf '%s\n' "$OCRTXT" | grep -q -i -E '잠겨 있음|로그인 암호를 입력|is Locked|login password'
 }
 
+# 화면을 읽어 잠금 상태를 정한다: 0 열림, 8 잠김, 9 모름(글자를 하나도 읽지 못함), 1·2 읽기 실패.
+lock_state() {
+  ocr_now || return $?
+  looks_locked && return 8
+  [ -n "$OCRTXT" ] || return 9
+  return 0
+}
+
+# 되돌리고 끝낸다. 창을 앞으로 부른 뒤에는 die 대신 이것을 쓴다.
+bail() { front_end; die "$1" "$2"; }
+
 # 경고: 잠금 화면에서 글자를 치면 맥 암호 칸에 들어간다. 조작 전에 잠금을 본다.
 # 창을 찍지 못하거나 글자를 하나도 읽지 못하면 상태를 모르는 것이다. 모르면 하지 않는다.
 require_unlocked() {
   # 연습 방식에서 볼 그림이 없으면 건너뛴다.
   [ "$DRY" = "1" ] && [ -z "${MIRRORTAP_IMAGE:-}" ] && return 0
-  ocr_now || { front_end; die 1 "창을 찍지 못해서 잠겼는지 알 수 없다. 아무것도 하지 않았다."; }
-  if looks_locked; then front_end; die 8 "$LOCKMSG 아무것도 하지 않았다."; fi
-  if [ -z "$OCRTXT" ]; then front_end; die 8 "화면에서 글자를 하나도 읽지 못해서 잠겼는지 알 수 없다. 아무것도 하지 않았다. shot 으로 화면을 본다."; fi
-  return 0
+  lock_state; case $? in
+    0) return 0;;
+    8) bail 8 "$LOCKMSG 아무것도 하지 않았다.";;
+    9) bail 8 "화면에서 글자를 하나도 읽지 못해서 잠겼는지 알 수 없다. 아무것도 하지 않았다. shot 으로 화면을 본다.";;
+    1) bail 1 "창을 찍지 못해서 잠겼는지 알 수 없다. 아무것도 하지 않았다.";;
+    *) bail 1 "글자를 읽지 못해서 잠겼는지 알 수 없다. 아무것도 하지 않았다.";;
+  esac
 }
 
 # 마우스 · 키보드 신호는 맨 위 창과 맨 앞 앱으로 간다. 다른 앱 창이 미러링 창을 덮고 있을 수 있다.
 # 그래서 미러링 창을 맨 앞으로 부르고, 신호를 보낸 뒤 쓰던 앱을 다시 맨 앞으로 돌린다.
 PREV=""; OLDPOS=""; FRONTED=0
 front_begin() {
-  [ "$DRY" = "1" ] && return 0
+  if [ "$DRY" = "1" ]; then
+    # 연습 방식: 창을 부르지 않는다. 부른 뒤의 화면 검사만 똑같이 한다.
+    PHASE="after"; require_unlocked; return 0
+  fi
   PREV="$("$ACT" front)"
   OLDPOS="$("$ACT" where)"
   FRONTED=1
-  # 여기부터는 어떻게 끝나든 마우스와 쓰던 앱을 되돌린다.
+  # 여기부터는 어떻게 끝나든 마우스와 쓰던 앱을 되돌린다. die 대신 bail 을 쓴다.
   trap 'front_end; exit 130' INT TERM HUP
   if [ "$PREV" != "$MIRROR" ]; then
-    open -b "$MIRROR" || { front_end; die 1 "iPhone 미러링 앱을 앞으로 부르지 못했다. 아무것도 누르지 않았다."; }
+    open -b "$MIRROR" || bail 1 "iPhone 미러링 앱을 앞으로 부르지 못했다. 아무것도 누르지 않았다."
     local i
     for i in 1 2 3 4 5 6 7 8 9 10; do [ "$("$ACT" front)" = "$MIRROR" ] && break; sleep 0.2; done
-    [ "$("$ACT" front)" = "$MIRROR" ] || { front_end; die 4 "iPhone 미러링 창이 맨 앞으로 오지 않았다. 아무것도 누르지 않았다."; }
+    [ "$("$ACT" front)" = "$MIRROR" ] || bail 4 "iPhone 미러링 창이 맨 앞으로 오지 않았다. 아무것도 누르지 않았다."
     sleep 0.3
   fi
+  PHASE="after"
   # 앞으로 부르는 사이 창이 움직였을 수 있다. 위치를 두 번 읽어 같을 때만 쓴다.
   local a b
-  find_win || { front_end; die 1 "iPhone 미러링 창이 사라졌다. 아무것도 누르지 않았다."; }
-  a="$WID $WX $WY $WW $WH"; sleep 0.15
-  find_win || { front_end; die 1 "iPhone 미러링 창이 사라졌다. 아무것도 누르지 않았다."; }
-  b="$WID $WX $WY $WW $WH"
-  [ "$a" = "$b" ] || { front_end; die 5 "iPhone 미러링 창이 움직이는 중이다. 아무것도 누르지 않았다."; }
+  find_win || bail 1 "iPhone 미러링 창이 사라졌거나 위치를 읽지 못했다. 아무것도 누르지 않았다."
+  a="$WID $WX $WY $WW $WH $WS"; sleep 0.15
+  find_win || bail 1 "iPhone 미러링 창이 사라졌거나 위치를 읽지 못했다. 아무것도 누르지 않았다."
+  b="$WID $WX $WY $WW $WH $WS"
+  [ "$a" = "$b" ] || bail 5 "iPhone 미러링 창이 움직이는 중이다. 아무것도 누르지 않았다."
   # 앞으로 온 뒤에 잠금 화면이 뜰 수 있다. 신호를 보내기 직전에 한 번 더 본다.
   require_unlocked
 }
+# 마우스와 쓰던 앱을 되돌린다. 되돌리지 못하면 알린다(조작의 종료값은 바꾸지 않는다).
 front_end() {
   [ "$FRONTED" = "1" ] || return 0
   FRONTED=0
-  [ -n "$OLDPOS" ] && "$ACT" restore $OLDPOS
-  [ "$PREV" != "$MIRROR" ] && [ "$PREV" != "?" ] && [ -n "$PREV" ] && open -b "$PREV"
+  if [ -n "$OLDPOS" ]; then "$ACT" restore $OLDPOS || echo "주의: 마우스를 제자리로 돌리지 못했다." >&2; fi
+  if [ "$PREV" != "$MIRROR" ] && [ "$PREV" != "?" ] && [ -n "$PREV" ]; then
+    open -b "$PREV" 2>/dev/null || echo "주의: 쓰던 앱($PREV)을 맨 앞으로 돌리지 못했다. iPhone 미러링이 맨 앞에 있다." >&2
+  fi
   return 0
 }
 
@@ -159,7 +204,7 @@ act() {
 }
 
 # 화면이 멈출 때까지 기다린다. 0.4초 간격으로 찍은 두 그림이 같으면 멈춘 것이다. 길어도 4초.
-# 0: 멈췄거나 시간이 다 됨. 1: 창을 찍지 못함.
+# 0: 멈춤. 1: 창을 찍지 못함. 2: 4초가 지나도 멈추지 않음(영상이나 시계처럼 늘 움직이는 화면).
 settle() {
   [ "$DRY" = "1" ] && [ -z "${MIRRORTAP_IMAGE:-}" ] && return 0
   tmpdir
@@ -171,7 +216,7 @@ settle() {
     prev="$cur"; sleep 0.4
   done
   rm -f "$TMPD/settle.png"
-  return 0   # 시계 바늘처럼 늘 움직이는 화면은 끝내 같아지지 않는다. 그대로 넘어간다.
+  return 2
 }
 
 # 조작이 끝난 뒤: 마우스와 앱을 되돌리고, --shot 이 있으면 화면이 멈춘 뒤 찍는다.
@@ -182,8 +227,12 @@ finish() {
   if [ -n "$SHOT" ]; then
     # 마우스가 창 위에 있으면 도구 막대가 그림에 찍힌다. 먼저 되돌린다.
     front_end
-    settle || die 12 "조작은 했다. 그러나 창을 찍지 못했다. 다시 누르지 말고 shot 으로 화면을 본다."
-    capture "$SHOT" || die 12 "조작은 했다. 그러나 창을 찍지 못했다. 다시 누르지 말고 shot 으로 화면을 본다."
+    settle; case $? in
+      0) ;;
+      2) echo "주의: 화면이 4초가 지나도 멈추지 않았다. 움직이는 도중의 그림일 수 있다." >&2;;
+      *) die 12 "조작은 했다. 그러나 창을 찍지 못했다. 다시 누르지 말고 shot 으로 화면을 본다.";;
+    esac
+    save_shot "$SHOT" || die 12 "조작은 했다. 그러나 창을 찍지 못했다. 다시 누르지 말고 shot 으로 화면을 본다."
     echo "$SHOT"
   else
     [ "$DRY" = "1" ] || sleep 1.2
@@ -224,9 +273,12 @@ case "$1" in
     case "$perm" in *screen=1*) echo "됨    화면 기록 권한";; *) echo "안 됨 화면 기록 권한: 시스템 설정 > 개인정보 보호 및 보안 > 화면 및 시스템 오디오 녹음"; rc=9;; esac
     if find_win; then
       echo "됨    미러링 창: 위치 $WX,$WY, 크기 ${WW}x${WH}, 배율 $WS"
-      if ocr_now; then
-        if looks_locked; then echo "안 됨 잠겨 있다: 사용자가 맥 로그인 암호를 넣는다"; [ $rc -ne 0 ] || rc=8; else echo "됨    잠기지 않음 (읽은 글 $(printf '%s\n' "$OCRTXT" | grep -c .)줄)"; fi
-      else echo "안 됨 창을 찍지 못했다"; [ $rc -ne 0 ] || rc=1; fi
+      lock_state; case $? in
+        0) echo "됨    잠기지 않음 (읽은 글 $(printf '%s\n' "$OCRTXT" | grep -c .)줄)";;
+        8) echo "안 됨 잠겨 있다: 사용자가 맥 로그인 암호를 넣는다"; [ $rc -ne 0 ] || rc=8;;
+        9) echo "안 됨 화면에서 글자를 하나도 읽지 못했다: 잠겼는지 알 수 없다"; [ $rc -ne 0 ] || rc=8;;
+        *) echo "안 됨 창을 찍거나 읽지 못했다"; [ $rc -ne 0 ] || rc=1;;
+      esac
     else echo "안 됨 미러링 창이 없다: iPhone 미러링 앱을 켜고 아이폰에 연결한다"; [ $rc -ne 0 ] || rc=1; fi
     exit $rc;;
   shot)
@@ -235,7 +287,7 @@ case "$1" in
     # 경로를 안 주면 만든 사람만 읽는 새 임시 폴더에 둔다. 고정된 이름을 쓰지 않는다.
     out="${2:-}"
     [ -n "$out" ] || { d="$(mktemp -d "${TMPDIR:-/tmp}/mirrortap-shot.XXXXXX")" || die 1 "임시 폴더를 만들지 못했다."; out="$d/shot.png"; }
-    capture "$out" || die 1 "창을 찍지 못했다."
+    save_shot "$out" || die 1 "창을 찍지 못했다."
     echo "$out";;
   text)
     # 화면의 글자를 좌표와 함께 찍는다. 그림을 보지 않고도 누를 자리를 알 수 있다.
@@ -246,7 +298,7 @@ case "$1" in
       "$OCR" "$TMPD/t.png" --json; rc=$?; rm -f "$TMPD/t.png"; exit $rc
     fi
     [ $# -eq 1 ] || die 2 "쓰는 법: mirrortap text [--json]"
-    ocr_now || die 1 "창을 찍지 못했다."
+    ocr_now || die 1 "$(read_fail $?)"
     printf '%s\n' "$OCRTXT"
     looks_locked && echo "주의: $LOCKMSG" >&2
     exit 0;;
@@ -254,7 +306,7 @@ case "$1" in
     # 글이 들어 있는 곳을 "x<탭>y<탭>그 줄의 글" 로 찍는다. x, y 는 찾는 글의 가운데다. 없으면 종료값 6.
     [ $# -eq 2 ] && [ -n "$2" ] || die 2 "쓰는 법: mirrortap find \"글\""
     need_win
-    find_now "$2" contains || die 1 "창을 찍지 못했다."
+    find_now "$2" contains || die 1 "$(read_fail $?)"
     [ -n "$HITS" ] || die 6 "화면에 그 글이 없다: $2"
     printf '%s\n' "$HITS" | cut -f1,2,5;;
   mark)
@@ -263,18 +315,26 @@ case "$1" in
     need_int "$2" "$3"
     need_win; need_inside "$2" "$3"; tmpdir
     capture "$TMPD/mark.png" || die 1 "창을 찍지 못했다."
-    "$OCR" --mark "$2" "$3" "$TMPD/mark.png" "$4" || exit $?
+    "$OCR" --mark "$2" "$3" "$TMPD/mark.png" "$TMPD/marked.png" || exit $?
+    chmod 600 "$TMPD/marked.png" && mv -f -- "$TMPD/marked.png" "$4" || die 1 "그림을 저장하지 못했다: $4"
     echo "$4";;
   state)
-    # 잠겼으면 locked 를 찍고 종료값 8, 아니면 ok.
+    # ok(0), locked(8), unknown(8: 글자를 하나도 읽지 못함). 조작 명령의 잠금 검사와 같은 기준이다.
     need_win
-    ocr_now || die 1 "창을 찍지 못했다."
-    if looks_locked; then echo "locked"; exit 8; fi
-    echo "ok";;
+    lock_state; case $? in
+      0) echo "ok";;
+      8) echo "locked"; exit 8;;
+      9) echo "unknown"; echo "화면에서 글자를 하나도 읽지 못해서 잠겼는지 알 수 없다." >&2; exit 8;;
+      *) die 1 "창을 찍거나 읽지 못했다.";;
+    esac;;
   wait)
     need_win
-    settle || die 1 "창을 찍지 못했다."
-    echo "ok";;
+    # ok: 멈춤. moving: 4초가 지나도 멈추지 않음(종료값은 0).
+    settle; case $? in
+      0) echo "ok";;
+      2) echo "moving";;
+      *) die 1 "창을 찍지 못했다.";;
+    esac;;
   tap)
     # 좌표는 shot 으로 찍은 그림의 픽셀 좌표다. 그림은 창 크기에 배율을 곱한 크기다.
     [ $# -eq 3 ] || die 2 "쓰는 법: mirrortap tap <그림 x> <그림 y>"
@@ -290,7 +350,7 @@ case "$1" in
     nth="${3:-}"; [ -z "$nth" ] || need_int "$nth"
     mode=exact; [ "$CONTAINS" = "1" ] && mode=contains
     need_win; require_unlocked
-    find_now "$2" "$mode" || die 1 "창을 찍지 못했다."
+    find_now "$2" "$mode" || die 1 "$(read_fail $?) 아무것도 누르지 않았다."
     if [ -z "$HITS" ]; then
       near=""
       [ "$mode" = "exact" ] && find_now "$2" contains && near="$HITS"
@@ -313,9 +373,9 @@ case "$1" in
     front_begin
     # 글자를 읽은 뒤 창을 앞으로 부르는 사이 화면이 바뀌었을 수 있다. 다시 읽어 그 글이 같은 자리(20픽셀 안)에 있을 때만 누른다.
     if [ "$DRY" != "1" ] || [ -n "${MIRRORTAP_IMAGE:-}" ]; then
-      find_now "$2" "$mode" || { front_end; die 1 "창을 찍지 못했다. 아무것도 누르지 않았다."; }
+      find_now "$2" "$mode" || bail 1 "$(read_fail $?) 아무것도 누르지 않았다."
       still="$(printf '%s\n' "$HITS" | awk -F'\t' -v x="$tx" -v y="$ty" '{dx = $1 - x; dy = $2 - y; if (dx < 0) dx = -dx; if (dy < 0) dy = -dy; if (dx <= 20 && dy <= 20) {print "yes"; exit}}')"
-      [ "$still" = "yes" ] || { front_end; die 6 "화면이 바뀌어 그 글이 제자리에 없다: $2. 아무것도 누르지 않았다. 화면을 다시 본다."; }
+      [ "$still" = "yes" ] || bail 6 "화면이 바뀌어 그 글이 제자리에 없다: $2. 아무것도 누르지 않았다. 화면을 다시 본다."
     fi
     echo "누른다: $ttext ($tx,$ty)"
     act click "$((WX + tx / WS))" "$((WY + ty / WS))"; finish $?;;
@@ -331,6 +391,10 @@ case "$1" in
     # 자리는 창 왼쪽 위에서 잰 고정값이다(창 너비 316 에서 확인). 창 크기가 다르면 key home 을 쓴다.
     [ $# -eq 1 ] || die 2 "쓰는 법: mirrortap home"
     need_win; require_unlocked; front_begin
+    # 도구 막대의 자리는 창 너비 316(±6)에서만 확인했다. 다른 크기에서는 엉뚱한 곳을 누를 수 있으므로 단축키(Cmd+1)를 쓴다.
+    if [ "$WW" -lt 310 ] || [ "$WW" -gt 322 ] || [ "$WH" -lt "$WW" ]; then
+      act key home; finish $?
+    fi
     act hover "$((WX + 158))" "$((WY + 12))" || finish $?
     [ "$DRY" = "1" ] || sleep 1
     act hover "$((WX + 168))" "$((WY + 14))" || finish $?

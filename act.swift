@@ -37,8 +37,17 @@ var interrupted: Int32 = 0
 for sig in [SIGINT, SIGTERM, SIGHUP] {
     signal(sig) { _ in interrupted = 1 }
 }
+// 지금 누르고 있는 키. 끊기면 거꾸로 순서로 뗀다. 떼지 않으면 맥에 Command 같은 키가 눌린 채 남는다.
+var heldKeys: [CGKeyCode] = []
+var keysSent = 0
 func stopIfInterrupted() {
     if interrupted == 0 { return }
+    for code in heldKeys.reversed() {
+        let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)
+        e?.flags = []
+        e?.post(tap: .cghidEventTap)
+    }
+    heldKeys.removeAll()
     if mouseIsDown {
         let e = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: mouseDownAt, mouseButton: .left)
         e?.flags = []
@@ -46,7 +55,7 @@ func stopIfInterrupted() {
         mouseIsDown = false
         usleep(100_000)
     }
-    FileHandle.standardError.write("끊겼다. 누르고 있던 마우스는 뗐다.\n".data(using: .utf8)!)
+    FileHandle.standardError.write("끊겼다. 누르고 있던 마우스와 키는 뗐다.\n".data(using: .utf8)!)
     exit(130)
 }
 // 기다린다. 10ms 마다 끊김 표시를 본다. 길게 누르는 도중에 끊겨도 0.01초 안에 손을 뗀다.
@@ -61,36 +70,70 @@ func nap(_ us: UInt32) {
     stopIfInterrupted()
 }
 // 손쉬운 사용 권한이 없으면 신호가 조용히 버려진다. 성공한 것처럼 끝나지 않게 먼저 본다.
-func requireAccessibility() {
+// partial: 이미 일부를 보냈으면 true. 그때는 종료값 10 을 낸다(9 는 아무것도 보내지 않았다는 뜻이다).
+func requireAccessibility(partial: Bool = false, sent: String = "신호를 보내지 않았다.") {
     if !AXIsProcessTrusted() {
-        fail("손쉬운 사용 권한이 없다. 신호를 보내지 않았다. 시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용에서 이 도구를 부르는 앱을 허용한다.", 9)
+        releaseHeldKeys()
+        fail("손쉬운 사용 권한이 없다. " + sent + " 시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용에서 이 도구를 부르는 앱을 허용한다.", partial ? 10 : 9)
     }
 }
 // 경고: 키보드 신호는 맨 앞 앱으로 간다. 맨 앞 앱이 iPhone 미러링이 아니면 보내지 않는다.
-// typed: 이미 친 글자 수. 0 이면 아무것도 치지 않은 것(종료값 4), 1 이상이면 치다 멈춘 것(종료값 10)이다.
-func requireMirroringFront(typed: Int = 0, total: Int = 0) {
-    requireAccessibility()
-    let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?"
-    if front == mirroringBundle {
-        requireNoPasswordField(sent: typed > 0 ? "\(total)글자 가운데 앞의 \(typed)글자만 쳤다." : "아무 글자도 치지 않았다.")
-        return
-    }
+// 맨 앞 앱의 식별 이름과 이미 친 글자 수를 받아, 계속해도 되면 nil, 아니면 (종료값, 까닭)을 돌려준다.
+// typed 가 0 이면 아무것도 치지 않은 것(종료값 4), 1 이상이면 치다 멈춘 것(종료값 10)이다. 시험할 수 있게 따로 둔다.
+func frontProblem(front: String, typed: Int, total: Int) -> (Int32, String)? {
+    if front == mirroringBundle { return nil }
     if typed > 0 {
-        fail("치는 도중 맨 앞 앱이 바뀌었다(\(front)). \(total)글자 가운데 앞의 \(typed)글자만 쳤다. 나머지는 치지 않았다. 다시 칠 때는 화면을 보고 남은 글만 친다.", 10)
+        return (10, "치는 도중 맨 앞 앱이 바뀌었다(\(front)). \(total)글자 가운데 앞의 \(typed)글자만 쳤다. 나머지는 치지 않았다. 다시 칠 때는 화면을 보고 남은 글만 친다.")
     }
-    fail("맨 앞 앱이 iPhone 미러링이 아니다(\(front)). 아무 글자도 치지 않았다.", 4)
+    return (4, "맨 앞 앱이 iPhone 미러링이 아니다(\(front)). 아무 글자도 치지 않았다.")
+}
+// 누르고 있는 키를 모두 뗀다. 실패해서 끝낼 때 쓴다.
+func releaseHeldKeys() {
+    for code in heldKeys.reversed() {
+        let e = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)
+        e?.flags = []
+        e?.post(tap: .cghidEventTap)
+    }
+    heldKeys.removeAll()
+}
+func requireMirroringFront(typed: Int = 0, total: Int = 0) {
+    requireAccessibility(partial: typed > 0, sent: typed > 0 ? "\(total)글자 가운데 앞의 \(typed)글자만 쳤다." : "신호를 보내지 않았다.")
+    let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?"
+    if let (code, why) = frontProblem(front: front, typed: typed, total: total) {
+        releaseHeldKeys()
+        fail(why, code)
+    }
+    requireNoPasswordField(sent: typed > 0 ? "\(total)글자 가운데 앞의 \(typed)글자만 쳤다." : "아무 글자도 치지 않았다.", partial: typed > 0)
+}
+// 키 하나를 누르거나 뗀다. 누른 키는 heldKeys 에 적어 두었다가 뗄 때 지운다.
+// 누르는 신호마다 맨 앞 앱을 다시 본다. 떼는 신호는 늘 보낸다(눌린 채 남기지 않으려는 것이다).
+func postKey(_ code: CGKeyCode, down: Bool, flags: CGEventFlags, unicode: [UniChar]? = nil) {
+    let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down)!
+    if let u = unicode { e.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u) }
+    e.flags = flags
+    if down {
+        let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?"
+        if front != mirroringBundle {
+            let partial = keysSent > 0
+            releaseHeldKeys()
+            fail("키를 보내는 도중 맨 앞 앱이 바뀌었다(\(front)). " + (partial ? "일부 키만 보냈다." : "아무 키도 보내지 않았다."), partial ? 10 : 4)
+        }
+        heldKeys.append(code); keysSent += 1
+    }
+    e.post(tap: .cghidEventTap)
+    if !down, let i = heldKeys.lastIndex(of: code) { heldKeys.remove(at: i) }
 }
 // 보조 키를 진짜 키 신호로 누른 채 키 하나를 누른다. 표시값(flags)만 붙이면 미러링이 버린다는 기록이 있다.
 func keyTapWithCommand(_ code: CGKeyCode) {
     let cmd: CGKeyCode = 55
-    let down = CGEvent(keyboardEventSource: src, virtualKey: cmd, keyDown: true)!
-    down.flags = .maskCommand; down.post(tap: .cghidEventTap); nap(40_000)
-    for isDown in [true, false] {
-        let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: isDown)!
-        e.flags = .maskCommand; e.post(tap: .cghidEventTap); nap(30_000)
-    }
-    let up = CGEvent(keyboardEventSource: src, virtualKey: cmd, keyDown: false)!
-    up.flags = []; up.post(tap: .cghidEventTap); nap(40_000)
+    postKey(cmd, down: true, flags: .maskCommand); nap(40_000)
+    postKey(code, down: true, flags: .maskCommand); nap(30_000)
+    postKey(code, down: false, flags: .maskCommand); nap(30_000)
+    postKey(cmd, down: false, flags: []); nap(40_000)
+}
+func keyTap(_ code: CGKeyCode) {
+    postKey(code, down: true, flags: []); nap(30_000)
+    postKey(code, down: false, flags: []); nap(30_000)
 }
 // 경고: 마우스 신호는 그 자리의 맨 위 창으로 간다. 맨 위 창이 iPhone 미러링이 아니면 보내지 않는다.
 // 2026-11-30 에 다른 앱 창이 미러링 창을 덮은 것을 모르고 눌러서 누르기 3번이 그 앱에 닿았다.
@@ -106,11 +149,22 @@ let passThrough: Set<String> = {
     return s
 }()
 // 창 목록과 자리를 받아, 그 자리의 맨 위 창이 미러링이면 nil, 아니면 거절하는 까닭을 돌려준다. 시험할 수 있게 따로 둔다.
+func rectOf(_ w: [String: Any]) -> CGRect? {
+    guard let b = w["kCGWindowBounds"] as? [String: Any] else { return nil }
+    return CGRect(x: (b["X"] as? NSNumber)?.doubleValue ?? 0, y: (b["Y"] as? NSNumber)?.doubleValue ?? 0,
+                  width: (b["Width"] as? NSNumber)?.doubleValue ?? 0, height: (b["Height"] as? NSNumber)?.doubleValue ?? 0)
+}
 func coverReason(_ wl: [[String: Any]], _ p: CGPoint, bundleOf: (Int32) -> String) -> String? {
+    // 그 자리에 있는 미러링 창(보통 창)의 넓이. 투명 막인지 가릴 때 쓴다.
+    var mirror: CGRect? = nil
     for w in wl {
-        guard let b = w["kCGWindowBounds"] as? [String: Any] else { continue }
-        let r = CGRect(x: (b["X"] as? NSNumber)?.doubleValue ?? 0, y: (b["Y"] as? NSNumber)?.doubleValue ?? 0,
-                       width: (b["Width"] as? NSNumber)?.doubleValue ?? 0, height: (b["Height"] as? NSNumber)?.doubleValue ?? 0)
+        guard let r = rectOf(w), r.contains(p), (w["kCGWindowLayer"] as? NSNumber)?.intValue == 0,
+              bundleOf((w["kCGWindowOwnerPID"] as? NSNumber)?.int32Value ?? 0) == mirroringBundle else { continue }
+        mirror = r; break
+    }
+    guard let mirrorRect = mirror else { return "그 자리(\(Int(p.x)),\(Int(p.y)))에 미러링 창이 없다." }
+    for w in wl {
+        guard let r = rectOf(w) else { continue }
         if !r.contains(p) { continue }
         if ((w["kCGWindowAlpha"] as? NSNumber)?.doubleValue ?? 1) <= 0 { continue }
         let layer = (w["kCGWindowLayer"] as? NSNumber)?.intValue ?? 0
@@ -119,7 +173,8 @@ func coverReason(_ wl: [[String: Any]], _ p: CGPoint, bundleOf: (Int32) -> Strin
             if layer == 0 { return nil }   // 미러링 창이 그 자리의 맨 위다
             continue                       // 미러링 앱의 도구 막대 같은 떠 있는 조각
         }
-        if layer != 0 && passThrough.contains(bundle) { continue }
+        // 목록의 앱이라도 미러링 창을 통째로 덮는 막만 건너뛴다. Dock 막대처럼 작은 창은 누르기를 받는다.
+        if layer != 0 && passThrough.contains(bundle) && r.contains(mirrorRect) { continue }
         return "그 자리(\(Int(p.x)),\(Int(p.y)))를 다른 창이 덮고 있다(\(bundle), layer \(layer))."
     }
     return "그 자리(\(Int(p.x)),\(Int(p.y)))에 미러링 창이 없다."
@@ -135,37 +190,57 @@ func requireMirroringAt(_ p: CGPoint, moved: Bool = false) {
 }
 // 미러링 창 안에 암호 칸이 있으면 잠금 화면이다. 글자 인식과 달리 언어와 상관없다.
 // 잠금 화면에서 글자를 치면 맥 로그인 암호 칸에 들어간다. 그래서 신호를 보내기 전마다 본다.
-func hasSecureField(_ el: AXUIElement, _ depth: Int) -> Bool {
-    if depth > 12 { return false }
+enum LockLook { case found, clear, unknown }
+// 창 구조를 훑는다. 다 훑지 못하면(너무 깊음, 자식이 너무 많음, 읽기 오류) unknown 이다.
+func lookForSecureField(_ el: AXUIElement, _ depth: Int) -> LockLook {
+    if depth > 12 { return .unknown }
     var role: CFTypeRef?
-    if AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &role) == .success, (role as? String) == "AXSecureTextField" { return true }
+    if AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &role) == .success, (role as? String) == "AXSecureTextField" { return .found }
     var kids: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &kids) == .success, let arr = kids as? [AXUIElement] else { return false }
-    for k in arr.prefix(200) where hasSecureField(k, depth + 1) { return true }
-    return false
+    let err = AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &kids)
+    if err == .noValue || err == .attributeUnsupported { return .clear }   // 자식이 없는 끝 요소
+    guard err == .success, let arr = kids as? [AXUIElement] else { return .unknown }
+    if arr.count > 200 { return .unknown }
+    var result = LockLook.clear
+    for k in arr {
+        switch lookForSecureField(k, depth + 1) {
+        case .found: return .found
+        case .unknown: result = .unknown
+        case .clear: break
+        }
+    }
+    return result
 }
-func requireNoPasswordField(sent: String) {
-    guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: mirroringBundle).first else { return }
-    if hasSecureField(AXUIElementCreateApplication(app.processIdentifier), 0) {
-        fail("iPhone 미러링 창에 암호 칸이 있다(잠금 화면). " + sent + " 사용자가 맥 로그인 암호를 직접 넣어야 한다.", 8)
+// partial: 이미 일부를 보냈으면 true. 그때는 종료값 10 을 낸다(8 은 아무것도 보내지 않았다는 뜻이다).
+func requireNoPasswordField(sent: String, partial: Bool = false) {
+    let code: Int32 = partial ? 10 : 8
+    guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: mirroringBundle).first else {
+        fail("iPhone 미러링 앱이 켜져 있지 않다. " + sent, partial ? 10 : 1)
+    }
+    let el = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(el, 0.5)   // 앱이 멈춰 있어도 0.5초 넘게 기다리지 않는다
+    switch lookForSecureField(el, 0) {
+    case .clear: return
+    case .found:
+        releaseHeldKeys()
+        fail("iPhone 미러링 창에 암호 칸이 있다(잠금 화면). " + sent + " 사용자가 맥 로그인 암호를 직접 넣어야 한다.", code)
+    case .unknown:
+        releaseHeldKeys()
+        fail("iPhone 미러링 창의 구조를 다 읽지 못해서 잠겼는지 알 수 없다. " + sent, code)
     }
 }
-func keyTap(_ code: CGKeyCode) {
-    for down in [true, false] {
-        let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down)!
-        e.flags = []
-        e.post(tap: .cghidEventTap)
-        nap(30_000)
-    }
-}
-
-guard a.count >= 2 else { fail("쓰는 법: act where|front|perm|covertest|restore|hover|click|press|scroll|type|key") }
+guard a.count >= 2 else { fail("쓰는 법: act where|front|perm|covertest|fronttest|restore|hover|click|press|scroll|type|key") }
 switch a[1] {
 case "where":
     let l = CGEvent(source: nil)!.location
     print(l.x, l.y)
 case "front":
     print(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?")
+case "fronttest":
+    // 쓰는 법: act fronttest <맨 앞 앱의 식별 이름> <친 글자 수> <전체 글자 수>   신호를 보내지 않는다.
+    guard a.count == 5 else { fail("쓰는 법: act fronttest <식별 이름> <친 글자 수> <전체 글자 수>") }
+    if let (code, why) = frontProblem(front: a[2], typed: Int(num(3)), total: Int(num(4))) { fail(why, code) }
+    print("ok")
 case "covertest":
     // 쓰는 법: act covertest <x> <y> <"식별이름:layer:x:y:너비:높이" ...>   앞에서 뒤 순서. 신호를 보내지 않는다.
     let p = CGPoint(x: num(2), y: num(3))
@@ -191,8 +266,8 @@ case "hover":
     mouse(.mouseMoved, p); nap(200_000)
 case "click":
     let p = CGPoint(x: num(2), y: num(3))
+    requireMirroringAt(p)   // 자리 검사가 먼저다. 미러링 창이 없으면 여기서 끝난다
     requireNoPasswordField(sent: "누르지 않았다.")
-    requireMirroringAt(p)
     mouse(.mouseMoved, p); nap(200_000)
     requireMirroringAt(p, moved: true)   // 기다리는 0.2초 사이에 다른 창이 덮었는지 다시 본다
     mouse(.leftMouseDown, p); nap(80_000)
@@ -203,8 +278,8 @@ case "press":
     let p = CGPoint(x: num(2), y: num(3))
     let ms = num(4)
     guard ms >= 100, ms <= 5000 else { fail("ms 는 100 에서 5000 사이다") }
+    requireMirroringAt(p)   // 자리 검사가 먼저다. 미러링 창이 없으면 여기서 끝난다
     requireNoPasswordField(sent: "누르지 않았다.")
-    requireMirroringAt(p)
     mouse(.mouseMoved, p); nap(200_000)
     requireMirroringAt(p, moved: true)
     mouse(.leftMouseDown, p); nap(UInt32(ms * 1000))
@@ -213,8 +288,8 @@ case "press":
 case "scroll":
     let p = CGPoint(x: num(2), y: num(3))
     let dx = Int32(num(4)), dy = Int32(num(5))
+    requireMirroringAt(p)   // 자리 검사가 먼저다. 미러링 창이 없으면 여기서 끝난다
     requireNoPasswordField(sent: "쓸어 넘기지 않았다.")
-    requireMirroringAt(p)
     mouse(.mouseMoved, p); nap(200_000)
     requireMirroringAt(p, moved: true)
     let steps: Int32 = 10
@@ -235,13 +310,9 @@ case "type":
     for ch in a[2] {
         requireMirroringFront(typed: typed, total: total)   // 긴 글을 치는 도중에 맨 앞 앱이 바뀌면 멈춘다
         let u = Array(String(ch).utf16)
-        for down in [true, false] {
-            let e = CGEvent(keyboardEventSource: src, virtualKey: 0, keyDown: down)!
-            e.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u)
-            e.flags = []   // 사람이 Command 같은 키를 누르고 있어도 글자가 단축키가 되지 않게 한다
-            e.post(tap: .cghidEventTap)
-            nap(25_000)
-        }
+        // flags 를 비운다. 사람이 Command 같은 키를 누르고 있어도 글자가 단축키가 되지 않게 한다.
+        postKey(0, down: true, flags: [], unicode: u); nap(25_000)
+        postKey(0, down: false, flags: [], unicode: u); nap(25_000)
         typed += 1
     }
     nap(200_000)
