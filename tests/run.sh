@@ -82,6 +82,13 @@ expect "가림: 미러링 창 밖은 거절" 5 bin/act covertest 900 900 "$M:0:0
 expect "가림: 기대한 창이 맨 위면 통과" 0 bin/act covertest 100 100 "$M:0:0:0:300:600" "expect:1"
 expect "가림: 미러링의 다른 창이 덮으면 거절" 5 bin/act covertest 100 100 "$M:0:0:0:640:662" "$M:0:0:0:300:600" "expect:2"
 expect "가림: 기대한 창이 그 자리에 없으면 거절" 5 bin/act covertest 100 100 "$M:0:0:0:300:600" "expect:7"
+# 창 묶기와 가림 판정을 같은 창 목록으로 함께 본다 (bind:번호:x:y:너비:높이 는 묶음 명령이 읽어 둔 창)
+expect "창과 가림: 창이 그대로고 덮이지 않았으면 통과" 0 bin/act covertest 100 100 "$M:0:0:0:300:600" "bind:1:0:0:300:600"
+expect "창과 가림: 창이 움직였으면 누를 자리가 아직 창 안이어도 거절" 5 bin/act covertest 100 100 "$M:0:40:0:300:600" "bind:1:0:0:300:600"
+expect "창과 가림: 창이 그대로여도 다른 창이 덮으면 거절" 5 bin/act covertest 100 100 "com.x.app:0:0:0:500:500" "$M:0:0:0:300:600" "bind:2:0:0:300:600"
+expect "신호 명령: 남는 인자는 거절(누르지 않음)" 2 bin/act click 100 100 garbage
+expect "신호 명령: 모자란 인자는 거절" 2 bin/act scroll 100 100 5
+expect "신호 명령: 읽는 명령도 남는 인자는 거절" 2 bin/act front extra
 expect "가림: 창이 화면 밖으로 일부 나가도 Dock 의 투명 막은 통과" 0 bin/act covertest 100 100 "com.apple.dock:20:0:0:2048:1152" "$M:0:-100:0:300:600" "screen:0:0:2048:1152"
 expect "가림: 화면을 알려 주지 않으면 창 전체를 견줌" 5 bin/act covertest 100 100 "com.apple.dock:20:0:0:2048:1152" "$M:0:-100:0:300:600"
 expect "가림: 화면 밖으로 나간 창도 작은 막대가 덮으면 거절" 5 bin/act covertest 100 590 "com.apple.dock:20:0:560:2048:80" "$M:0:-100:0:300:600" "screen:0:0:2048:1152"
@@ -112,7 +119,11 @@ RC=130 has "끊김: 쓸어 넘기기 전에 끊기면 신호 0개" "sunk=0 held=
 RC=130 has "끊김: 누르던 키 2개를 떼고 끝냄(누름 2 + 뗌 2)" "sunk=4 held=0 down=0" bin/act inttest held
 RC=130 has "끊김: 누르던 마우스를 떼고 끝냄(누름 1 + 뗌 1)" "sunk=2 held=0 down=0" bin/act inttest mousedown
 RC=11  has "쓸어 넘기다 다른 창이 덮으면 3걸음에서 멈춤" "sunk=3 held=0 down=0" bin/act inttest scrollcover
-OUT="$(for k in mouse key scroll held mousedown scrollcover; do "${TO[@]}" bin/act inttest $k 2>&1; done)"
+RC=13  has "신호를 만들지 못하면 누르지 않고 끝냄" "sunk=0 held=0 down=0" bin/act inttest nomake
+RC=13  has "신호를 만들지 못하면 누르던 키를 떼고 끝냄(누름 1 + 뗌 1)" "sunk=2 held=0 down=0" bin/act inttest nomakeheld
+has "맥 화면이 잠겨 있으면 맨 앞 앱은 로그인 창" "com.apple.loginwindow" bin/act inttest maclock
+case "$("${TO[@]}" bin/act maclocked)" in 0|1|unknown) ok "맥 화면 잠금을 읽음(0, 1, unknown 가운데 하나)";; *) bad "맥 화면 잠금의 값이 이상함";; esac
+OUT="$(for k in mouse key scroll held mousedown scrollcover nomake nomakeheld; do "${TO[@]}" bin/act inttest $k 2>&1; done)"
 case "$OUT" in *"끊김을 놓쳤다"*) bad "끊김: 끊긴 뒤에도 계속 감";; *) ok "끊김: 끊긴 뒤에 계속 간 경우가 없음";; esac
 
 # 창이 그대로인지의 판정 (묶음 명령이 읽은 창이 신호 직전에도 그 자리에 있어야 한다)
@@ -240,6 +251,16 @@ expect "잠금: 단축키 거절" 8 "${LOCK[@]}" key home
 # 6-0. 앱 안의 로그인 화면은 잠금이 아니다 ("login password", "Locked" 같은 글이 있어도)
 IMG="$FX/fake-login.png" same "앱의 로그인 화면을 잠금으로 보지 않음" "ok" dry state
 IMG="$FX/fake-login.png" has "앱의 로그인 화면에서는 누를 수 있음" "연습: act click" dry tap-text "계속"
+
+# 6-0-1. 맥 화면이 잠겼거나 잠겼는지 모르면 아무것도 하지 않는다 (가짜 값)
+ML=(env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-screen.png")
+expect "맥 잠금: 잠겼으면 누르지 않음" 8 "${ML[@]}" MIRRORTAP_MACLOCKED=1 ./mirrortap tap 100 100
+expect "맥 잠금: 잠겼으면 치지 않음" 8 "${ML[@]}" MIRRORTAP_MACLOCKED=1 ./mirrortap type "abc"
+expect "맥 잠금: 모르면 치지 않음" 8 "${ML[@]}" MIRRORTAP_MACLOCKED=unknown ./mirrortap type "abc"
+RC=8 has "맥 잠금: state 는 locked" "locked" "${ML[@]}" MIRRORTAP_MACLOCKED=1 ./mirrortap state
+RC=8 has "맥 잠금: 창이 없다고 하지 않고 잠겼다고 함" "맥 화면이 잠겨 있다" "${ML[@]}" MIRRORTAP_MACLOCKED=1 ./mirrortap shot
+expect "맥 잠금: 열려 있으면 누름" 0 "${ML[@]}" MIRRORTAP_MACLOCKED=0 ./mirrortap tap 100 100
+expect "연습 방식이 아니면 가짜 맥 잠금 값을 거절" 2 env MIRRORTAP_MACLOCKED=0 ./mirrortap tap 100 100
 
 # 6-1. 글자를 읽지 못한 화면: 잠겼는지 모른다. 모르면 하지 않는다.
 BLANK="$(mktemp -d "${TMPDIR:-/tmp}/mirrortap-test.XXXXXX")"
