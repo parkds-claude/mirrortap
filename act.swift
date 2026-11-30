@@ -25,7 +25,6 @@ func num(_ i: Int) -> Double {
     guard a.count > i, let v = Double(a[i]), v.isFinite, abs(v) < 100_000 else { fail("숫자가 아니다: 인자 \(i)") }
     return v
 }
-// 누른 채 프로그램이 끊기면 맥의 마우스가 눌린 상태로 남는다. 끊길 때 '손 뗌' 신호를 보낸다.
 // 지금 맨 앞 앱의 식별 이름. 두 가지로 묻고, 둘 다 미러링이라고 할 때만 미러링으로 본다.
 //   1) NSWorkspace.frontmostApplication. 이 값은 실행 고리(run loop)가 돌아야 갱신된다는 지적이 있다. 읽기 전에 고리를 한 번 돌린다.
 //   2) 손쉬운 사용으로 묻는 "지금 초점이 있는 앱". 그때그때 묻는 값이다.
@@ -194,7 +193,7 @@ func requireMirroringFront(typed: Int = 0, total: Int = 0) {
         releaseHeldKeys()
         fail(why, code)
     }
-    requireNoPasswordField(sent: typed > 0 ? "\(total)글자 가운데 앞의 \(typed)글자만 쳤다." : "아무 글자도 치지 않았다.", partial: typed > 0)
+    // 암호 칸은 여기서 보지 않는다. 누르는 신호마다 postKey 가 맨 마지막에 본다.
 }
 // 키 하나를 누르거나 뗀다. 누른 키는 heldKeys 에 적어 두었다가 뗄 때 지운다.
 // 누르는 신호마다 맨 앞 앱을 다시 본다. 떼는 신호는 늘 보낸다(눌린 채 남기지 않으려는 것이다).
@@ -210,9 +209,11 @@ func postKey(_ code: CGKeyCode, down: Bool, flags: CGEventFlags, unicode: [UniCh
         if front != mirroringBundle {
             let partial = keysSent > 0
             releaseHeldKeys()
-            let how = typedTotal > 0 ? "\(typedTotal)글자 가운데 앞의 \(typedSoFar)글자만 쳤다." : (partial ? "단축키의 일부 키만 보냈다. 누르던 키는 뗐다." : "아무 키도 보내지 않았다.")
+            let how = !partial ? "아무 키도 보내지 않았다." : (typedTotal > 0 ? "\(typedTotal)글자 가운데 앞의 \(typedSoFar)글자만 쳤다." : "단축키의 일부 키만 보냈다. 누르던 키는 뗐다.")
             fail("키를 보내는 도중 맨 앞 앱이 바뀌었다(\(front)). " + how, partial ? 10 : 4)
         }
+        // 암호 칸은 마지막에 본다. 맨 앞 앱을 묻는 사이 잠금 화면이 떴을 수 있다. 이 검사 뒤에는 바로 보낸다.
+        requireNoPasswordField(sent: keysSent == 0 ? "아무 키도 보내지 않았다." : (typedTotal > 0 ? "\(typedTotal)글자 가운데 앞의 \(typedSoFar)글자만 쳤다." : "단축키의 일부 키만 보냈다. 누르던 키는 뗐다."), partial: keysSent > 0)
         heldKeys.append(code); keysSent += 1
     }
     send(e)
@@ -310,11 +311,12 @@ func windowProblem(_ wl: [[String: Any]], _ p: CGPoint, screens: [CGRect], expec
 }
 // 마우스 신호를 보내도 되는지 지금 상태로 본다: 창이 그대로인지, 덮였는지(창 목록 한 번), 맨 앞 앱이 미러링인지. 되면 nil.
 func liveMouseProblem(_ p: CGPoint) -> String? {
+    // 맨 앞 앱을 먼저 본다(느릴 수 있는 질의다). Launchpad 나 Mission Control 이 떠 있으면 맨 앞 앱이 미러링이 아니다.
+    if let why = mouseFrontProblem(frontBundle()) { return why }
+    // 창 목록은 마지막에 읽는다. 신호 바로 앞의 상태여야 한다: 앞의 질의가 도는 사이 다른 창이 덮었을 수 있다.
     let snap = snapshot()
-    if let why = windowProblem(snap.wl, p, screens: snap.screens, expected: expectedWindow,
-                               bundleOf: { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier ?? "?" }) { return why }
-    // 맨 앞 앱도 본다. Launchpad 나 Mission Control 이 떠 있으면 맨 앞 앱이 미러링이 아니다.
-    return mouseFrontProblem(frontBundle())
+    return windowProblem(snap.wl, p, screens: snap.screens, expected: expectedWindow,
+                         bundleOf: { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier ?? "?" })
 }
 func requireMirroringAt(_ p: CGPoint, moved: Bool = false) {
     let tail = moved ? " 마우스는 그 자리로 옮겼지만 누르지 않았다." : " 마우스 신호를 보내지 않았다."
@@ -567,7 +569,7 @@ case "covertest":
     var screens: [CGRect] = []
     var expectId: Int? = nil
     var bound: ExpectedWindow? = nil
-    for (i, spec) in a.dropFirst(4).enumerated() {
+    for spec in a.dropFirst(4) {
         let f = spec.split(separator: ":").map(String.init)
         if f.count == 5, f[0] == "screen", let x = Double(f[1]), let y = Double(f[2]), let w = Double(f[3]), let h = Double(f[4]) {
             screens.append(CGRect(x: x, y: y, width: w, height: h)); continue
@@ -578,7 +580,6 @@ case "covertest":
             bound = ExpectedWindow(id: id, rect: CGRect(x: x, y: y, width: w, height: h)); continue
         }
         guard f.count == 6, let layer = Int(f[1]), let x = Double(f[2]), let y = Double(f[3]), let w = Double(f[4]), let h = Double(f[5]) else { fail("창 꼴이 틀리다: \(spec)") }
-        _ = i
         let num = wl.count + 1   // 창 번호는 창이 줄 선 차례다(1부터). screen, expect, bind 는 세지 않는다
         names[Int32(num)] = f[0]
         wl.append(["kCGWindowLayer": layer, "kCGWindowOwnerPID": num, "kCGWindowNumber": num, "kCGWindowBounds": ["X": x, "Y": y, "Width": w, "Height": h]])
