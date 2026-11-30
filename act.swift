@@ -46,16 +46,40 @@ func decideFront(workspace: String, focused: String?) -> String {
     if workspace == mirroringBundle && f != mirroringBundle { return f }
     return workspace
 }
+// 맥 화면이 잠겨 있는지. 잠겨 있으면 키보드 입력이 맥의 로그인 암호 칸으로 간다.
+func macScreenLocked() -> Bool {
+    guard let d = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
+    return (d["CGSSessionScreenIsLocked"] as? Bool) == true || (d["CGSSessionScreenIsLocked"] as? Int) == 1
+}
 func liveFrontBundle() -> String {
+    // 맥 화면이 잠겨 있으면 다른 값이 무엇이든 미러링이 맨 앞이 아니다.
+    if macScreenLocked() { return "com.apple.loginwindow" }
     RunLoop.current.run(until: Date().addingTimeInterval(0.005))
     let ws = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?"
-    return decideFront(workspace: ws, focused: axFocusedBundle())
+    // 초점이 있는 앱을 못 읽으면 두 번 더 묻는다. 그래도 못 읽으면 NSWorkspace 의 답을 쓴다.
+    var focused = axFocusedBundle()
+    var tries = 0
+    while focused == nil && tries < 2 { usleep(30_000); focused = axFocusedBundle(); tries += 1 }
+    return decideFront(workspace: ws, focused: focused)
 }
 // 시험 때는 이 값을 바꿔 끼운다(act inttest). 보내는 코드 안에 시험용 갈림길을 두지 않으려는 것이다.
 var frontBundle: () -> String = liveFrontBundle
+// 짧게 기다린다. 시험 때는 기다리지 않게 바꿔 끼운다(act inttest).
+var pause: (UInt32) -> Void = { usleep($0) }
 // 시험용. true 면 신호를 보내지 않고 센다(act inttest). 끊김 처리를 신호 없이 시험하려는 것이다.
 var sinkOnly = false
 var sunk = 0
+// 신호를 만든다. 만들지 못하면 누르고 있던 마우스와 키를 떼고 끝낸다(강제로 풀다 죽으면 눌린 채 남는다).
+func made(_ e: CGEvent?) -> CGEvent {
+    if let e = e { return e }
+    releaseHeldKeys()
+    if mouseIsDown {
+        send(CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: mouseDownAt, mouseButton: .left))
+        mouseIsDown = false
+        pause(100_000)
+    }
+    fail("신호를 만들지 못했다. 누르고 있던 마우스와 키는 뗐다. 일부 신호가 나갔을 수 있다. 화면을 다시 본다.", 13)
+}
 func send(_ e: CGEvent?) {
     if sinkOnly { sunk += 1 } else { e?.post(tap: .cghidEventTap) }
 }
@@ -64,7 +88,7 @@ var mouseDownAt = CGPoint.zero
 func mouse(_ t: CGEventType, _ p: CGPoint) {
     // 누르는 신호 바로 앞에서 끊김 표시를 본다. 느린 검사 도중에 끊겼으면 누르지 않고 끝낸다.
     if t == .leftMouseDown { stopIfInterrupted(); mouseIsDown = true; mouseDownAt = p }
-    let e = CGEvent(mouseEventSource: src, mouseType: t, mouseCursorPosition: p, mouseButton: .left)!
+    let e = made(CGEvent(mouseEventSource: src, mouseType: t, mouseCursorPosition: p, mouseButton: .left))
     e.flags = []   // 사람이 Control 을 누르고 있어도 누르기가 오른쪽 누르기로 바뀌지 않게 한다
     send(e)
     if t == .leftMouseUp { mouseIsDown = false }
@@ -87,7 +111,7 @@ func stopIfInterrupted() {
         e?.flags = []
         send(e)
         mouseIsDown = false
-        if !sinkOnly { usleep(100_000) }
+        pause(100_000)
     }
     FileHandle.standardError.write("끊겼다. 누르고 있던 마우스와 키는 뗐다.\n".data(using: .utf8)!)
     exit(130)
@@ -133,7 +157,7 @@ func releaseHeldKeys() {
         send(e)
     }
     // 떼는 신호가 나갈 틈을 준다. 바로 끝나면 신호가 빠져 키가 눌린 채 남을 수 있다(마우스에서 겪은 일과 같다).
-    if !heldKeys.isEmpty && !sinkOnly { usleep(60_000) }
+    if !heldKeys.isEmpty { pause(60_000) }
     heldKeys.removeAll()
 }
 func requireMirroringFront(typed: Int = 0, total: Int = 0) {
@@ -148,12 +172,13 @@ func requireMirroringFront(typed: Int = 0, total: Int = 0) {
 // 키 하나를 누르거나 뗀다. 누른 키는 heldKeys 에 적어 두었다가 뗄 때 지운다.
 // 누르는 신호마다 맨 앞 앱을 다시 본다. 떼는 신호는 늘 보낸다(눌린 채 남기지 않으려는 것이다).
 func postKey(_ code: CGKeyCode, down: Bool, flags: CGEventFlags, unicode: [UniChar]? = nil) {
-    let e = CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down)!
+    let e = made(CGEvent(keyboardEventSource: src, virtualKey: code, keyDown: down))
     if let u = unicode { e.keyboardSetUnicodeString(stringLength: u.count, unicodeString: u) }
     e.flags = flags
     if down {
         stopIfInterrupted()   // 누르는 신호 바로 앞에서 끊김 표시를 본다
         let front = frontBundle()
+        stopIfInterrupted()   // 맨 앞 앱을 묻는 사이에 끊겼으면 누르지 않는다
         if front != mirroringBundle {
             let partial = keysSent > 0
             releaseHeldKeys()
@@ -195,12 +220,14 @@ func rectOf(_ w: [String: Any]) -> CGRect? {
                   width: (b["Width"] as? NSNumber)?.doubleValue ?? 0, height: (b["Height"] as? NSNumber)?.doubleValue ?? 0)
 }
 // screens: 화면들의 넓이(창 목록과 같은 좌표). 미러링 창이 화면 밖으로 일부 나가 있을 때, 보이는 부분만 견준다.
-func coverReason(_ wl: [[String: Any]], _ p: CGPoint, screens: [CGRect] = [], bundleOf: (Int32) -> String) -> String? {
+// expectId: 묶음 명령이 넘긴 창 번호. 있으면 그 번호의 창만 누를 창으로 받는다. 미러링 앱의 다른 보통 창(안내 창 같은 것)이 덮고 있으면 거절한다.
+func coverReason(_ wl: [[String: Any]], _ p: CGPoint, screens: [CGRect] = [], expectId: Int? = nil, bundleOf: (Int32) -> String) -> String? {
     // 그 자리에 있는 미러링 창(보통 창)의 넓이. 투명 막인지 가릴 때 쓴다.
     var mirror: CGRect? = nil
     for w in wl {
         guard let r = rectOf(w), r.contains(p), (w["kCGWindowLayer"] as? NSNumber)?.intValue == 0,
               bundleOf((w["kCGWindowOwnerPID"] as? NSNumber)?.int32Value ?? 0) == mirroringBundle else { continue }
+        if let id = expectId, (w["kCGWindowNumber"] as? NSNumber)?.intValue != id { continue }
         mirror = r; break
     }
     guard let whole = mirror else { return "그 자리(\(Int(p.x)),\(Int(p.y)))에 미러링 창이 없다." }
@@ -212,7 +239,12 @@ func coverReason(_ wl: [[String: Any]], _ p: CGPoint, screens: [CGRect] = [], bu
         let layer = (w["kCGWindowLayer"] as? NSNumber)?.intValue ?? 0
         let bundle = bundleOf((w["kCGWindowOwnerPID"] as? NSNumber)?.int32Value ?? 0)
         if bundle == mirroringBundle {
-            if layer == 0 { return nil }   // 미러링 창이 그 자리의 맨 위다
+            if layer == 0 {
+                if let id = expectId, (w["kCGWindowNumber"] as? NSNumber)?.intValue != id {
+                    return "그 자리(\(Int(p.x)),\(Int(p.y)))를 iPhone 미러링의 다른 창이 덮고 있다. 폰 화면 창이 아니다."
+                }
+                return nil   // 누를 미러링 창이 그 자리의 맨 위다
+            }
             return "그 자리(\(Int(p.x)),\(Int(p.y)))를 iPhone 미러링의 떠 있는 조각이 덮고 있다(layer \(layer)). 폰 화면이 아니다."
         }
         // Dock 층의 창이 미러링 창의 보이는 부분을 통째로 덮을 때만 건너뛴다. Dock 막대처럼 작은 창은 누르기를 받는다.
@@ -229,7 +261,9 @@ var expectedWindow: ExpectedWindow? = nil
 func windowMovedReason(_ wl: [[String: Any]], _ ex: ExpectedWindow) -> String? {
     for w in wl where (w["kCGWindowNumber"] as? NSNumber)?.intValue == ex.id {
         guard let r = rectOf(w) else { break }
-        return r == ex.rect ? nil : "iPhone 미러링 창이 움직였다(\(Int(ex.rect.minX)),\(Int(ex.rect.minY)) → \(Int(r.minX)),\(Int(r.minY)))."
+        // 묶음 명령은 소수점을 버린 값을 넘긴다. 창 위치에 소수가 있어도 같다고 보도록 1포인트 안의 차이는 허락한다.
+        let same = abs(r.minX - ex.rect.minX) < 1 && abs(r.minY - ex.rect.minY) < 1 && abs(r.width - ex.rect.width) < 1 && abs(r.height - ex.rect.height) < 1
+        return same ? nil : "iPhone 미러링 창이 움직였거나 크기가 바뀌었다(위치 \(ex.rect.minX),\(ex.rect.minY) 크기 \(ex.rect.width)x\(ex.rect.height) → 위치 \(r.minX),\(r.minY) 크기 \(r.width)x\(r.height))."
     }
     return "iPhone 미러링 창(번호 \(ex.id))이 사라졌다."
 }
@@ -248,7 +282,7 @@ func liveCoverReason(_ p: CGPoint) -> String? {
     var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
     CGGetActiveDisplayList(16, &ids, &n)
     let screens = ids.prefix(Int(n)).map { CGDisplayBounds($0) }
-    return coverReason(wl, p, screens: screens, bundleOf: { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier ?? "?" })
+    return coverReason(wl, p, screens: screens, expectId: expectedWindow?.id, bundleOf: { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier ?? "?" })
 }
 func requireMirroringAt(_ p: CGPoint, moved: Bool = false) {
     let tail = moved ? " 마우스는 그 자리로 옮겼지만 누르지 않았다." : " 마우스 신호를 보내지 않았다."
@@ -265,7 +299,7 @@ func scrollEvents(_ p: CGPoint, _ dx: Int32, _ dy: Int32) -> [CGEvent] {
     for i in 0..<steps {
         let last = (i == steps - 1)
         let sy = dy / steps + (last ? dy % steps : 0), sx = dx / steps + (last ? dx % steps : 0)
-        let e = CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 2, wheel1: sy, wheel2: sx, wheel3: 0)!
+        let e = made(CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 2, wheel1: sy, wheel2: sx, wheel3: 0))
         e.location = p
         e.flags = []
         out.append(e)
@@ -277,8 +311,8 @@ func scrollEvents(_ p: CGPoint, _ dx: Int32, _ dy: Int32) -> [CGEvent] {
 func postScroll(_ p: CGPoint, _ dx: Int32, _ dy: Int32, cover: (CGPoint) -> String? = liveMouseProblem) {
     let events = scrollEvents(p, dx, dy)
     for (i, e) in events.enumerated() {
-        stopIfInterrupted()
         if i > 0, let why = cover(p) { fail(why + " 쓸어 넘기기를 \(events.count) 걸음 가운데 \(i) 걸음에서 멈췄다.", 11) }
+        stopIfInterrupted()   // 검사하는 사이에 끊겼으면 보내지 않는다. 보내는 신호 바로 앞이다
         send(e)
         nap(20_000)
     }
@@ -357,7 +391,7 @@ if let i = winFlagAt {
 guard a.count >= 2 else { fail("쓰는 법: act where|front|perm|lockcheck|covertest|movetest|fronttest|axtest|scrolltest|inttest|restore|hover|click|press|scroll|type|key [--win 창번호 x y 너비 높이]") }
 switch a[1] {
 case "where":
-    let l = CGEvent(source: nil)!.location
+    guard let l = CGEvent(source: nil)?.location else { fail("마우스의 자리를 읽지 못했다.", 1) }
     print(l.x, l.y)
 case "front":
     print(frontBundle())
@@ -374,11 +408,13 @@ case "fronttest":
     if let (code, why) = frontProblem(front: a[2], typed: Int(num(3)), total: Int(num(4))) { fail(why, code) }
     print("ok")
 case "inttest":
-    // 쓰는 법: act inttest mouse|key|scroll|scrollcover|held|mousedown   끊김과 멈춤을 본다. 신호를 보내지 않고 센다(sinkOnly).
+    // 쓰는 법: act inttest mouse|key|scroll|scrollcover|held|mousedown|keyfront0|keyfront1   끊김과 멈춤을 본다. 신호를 보내지 않고 센다(sinkOnly).
     // 진짜 조작이 쓰는 함수(mouse, postKey, postScroll, stopIfInterrupted)를 그대로 부른다.
-    guard a.count == 3 else { fail("쓰는 법: act inttest mouse|key|scroll|scrollcover|held|mousedown") }
+    guard a.count == 3 else { fail("쓰는 법: act inttest mouse|key|scroll|scrollcover|held|mousedown|keyfront0|keyfront1") }
     sinkOnly = true
-    frontBundle = { mirroringBundle }
+    pause = { _ in }
+    var fronts = [mirroringBundle]            // frontBundle 이 차례로 내줄 답. 마지막 답을 되풀이한다
+    frontBundle = { fronts.count > 1 ? fronts.removeFirst() : fronts[0] }
     atexit { print("sunk=\(sunk) held=\(heldKeys.count) down=\(mouseIsDown ? 1 : 0)") }
     let p = CGPoint(x: 10, y: 10)
     switch a[2] {
@@ -391,10 +427,16 @@ case "inttest":
     case "held":                                                               // 키 2개를 누른 채 끊김: 누름 2 + 뗌 2 = 4
         postKey(55, down: true, flags: .maskCommand); postKey(18, down: true, flags: .maskCommand)
         interrupted = 1; stopIfInterrupted()
+    case "keyfront0":                                                          // 키를 보내기 전에 맨 앞 앱이 다른 앱: 신호 0개, 종료값 4
+        fronts = ["com.x.other"]
+        postKey(55, down: true, flags: .maskCommand)
+    case "keyfront1":                                                          // 키 하나를 누른 뒤 맨 앞 앱이 바뀜: 누름 1 + 뗌 1 = 2, 종료값 10
+        fronts = [mirroringBundle, "com.x.other"]
+        postKey(55, down: true, flags: .maskCommand); postKey(18, down: true, flags: .maskCommand)
     case "mousedown":                                                          // 마우스를 누른 채 끊김: 누름 1 + 뗌 1 = 2
         mouse(.leftMouseDown, p)
         interrupted = 1; stopIfInterrupted()
-    default: fail("쓰는 법: act inttest mouse|key|scroll|scrollcover|held|mousedown")
+    default: fail("쓰는 법: act inttest mouse|key|scroll|scrollcover|held|mousedown|keyfront0|keyfront1")
     }
     print("끊김을 놓쳤다")   // 여기 오면 안 된다
 case "scrolltest":
@@ -462,17 +504,18 @@ case "covertest":
     var names: [Int32: String] = [:]
     var wl: [[String: Any]] = []
     var screens: [CGRect] = []
+    var expectId: Int? = nil
     for (i, spec) in a.dropFirst(4).enumerated() {
         let f = spec.split(separator: ":").map(String.init)
         if f.count == 5, f[0] == "screen", let x = Double(f[1]), let y = Double(f[2]), let w = Double(f[3]), let h = Double(f[4]) {
             screens.append(CGRect(x: x, y: y, width: w, height: h)); continue
         }
+        if f.count == 2, f[0] == "expect", let id = Int(f[1]) { expectId = id; continue }   // 기대하는 창 번호. 창 번호는 줄 선 차례(1부터)다
         guard f.count == 6, let layer = Int(f[1]), let x = Double(f[2]), let y = Double(f[3]), let w = Double(f[4]), let h = Double(f[5]) else { fail("창 꼴이 틀리다: \(spec)") }
         names[Int32(i + 1)] = f[0]
-        wl.append(["kCGWindowLayer": layer, "kCGWindowOwnerPID": i + 1, "kCGWindowAlpha": 1.0,
-                   "kCGWindowBounds": ["X": x, "Y": y, "Width": w, "Height": h]])
+        wl.append(["kCGWindowLayer": layer, "kCGWindowOwnerPID": i + 1, "kCGWindowNumber": i + 1, "kCGWindowBounds": ["X": x, "Y": y, "Width": w, "Height": h]])
     }
-    if let why = coverReason(wl, p, screens: screens, bundleOf: { names[$0] ?? "?" }) { fail(why, 5) }
+    if let why = coverReason(wl, p, screens: screens, expectId: expectId, bundleOf: { names[$0] ?? "?" }) { fail(why, 5) }
     print("ok")
 case "lockcheck":
     // 미러링 창에 암호 칸이 있는지만 읽는다. 신호를 보내지 않는다. clear(0), found(8), unknown(8), norun(1).
@@ -482,6 +525,9 @@ case "lockcheck":
     case .some(.unknown): print("unknown"); exit(8)
     case .none: print("norun"); exit(1)
     }
+case "maclocked":
+    // 맥 화면이 잠겨 있으면 1, 아니면 0 을 찍는다. 신호를 보내지 않는다.
+    print(macScreenLocked() ? 1 : 0)
 case "perm":
     // 권한을 읽기만 한다. 권한 창을 띄우지 않는다.
     print("accessibility=\(AXIsProcessTrusted() ? 1 : 0) screen=\(CGPreflightScreenCaptureAccess() ? 1 : 0)")

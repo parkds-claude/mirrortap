@@ -17,6 +17,7 @@ expect() {
 }
 # 연습 방식으로 부른다: 신호를 보내지 않는다. 가짜 창과 가짜 화면 그림을 쓴다.
 FX="tests/fixtures"
+M=com.apple.ScreenContinuity   # iPhone 미러링 앱의 식별 이름
 P_OK="accessibility=1 screen=1"   # 점검 명령에 주는 가짜 권한 값
 dry() { MIRRORTAP_DRY=1 MIRRORTAP_WIN="${WINSPEC:-1 1000 100 316 695 2}" MIRRORTAP_IMAGE="${IMG:-$FX/fake-screen.png}" "${TO[@]}" ./mirrortap "$@"; }
 # same <이름> <기대 출력> <명령...>   출력이 똑같고 종료값이 RC(기본 0)여야 한다.
@@ -65,7 +66,6 @@ esac
 expect "길게 누르기 시간이 범위 밖이면 거절" 2 bin/act press 1 1 99
 
 # 2-1. 가림 판정 (가짜 창 목록. 앞에서 뒤 순서. 신호를 보내지 않는다)
-M=com.apple.ScreenContinuity
 expect "가림: 미러링 창이 맨 위면 통과" 0 bin/act covertest 100 100 "$M:0:0:0:300:600"
 expect "가림: 다른 앱 창이 덮으면 거절" 5 bin/act covertest 100 100 "com.x.app:0:0:0:500:500" "$M:0:0:0:300:600"
 expect "가림: 알림 띠 같은 작은 떠 있는 창도 거절" 5 bin/act covertest 100 100 "com.x.banner:25:50:50:300:80" "$M:0:0:0:300:600"
@@ -78,6 +78,10 @@ expect "마우스: 맨 앞 앱이 Dock 이면 거절(Launchpad, Mission Control)
 expect "가림: Dock 의 보통 창은 거절" 5 bin/act covertest 100 100 "com.apple.dock:0:0:0:2048:1152" "$M:0:0:0:300:600"
 expect "가림: 미러링의 떠 있는 조각이 덮으면 거절" 5 bin/act covertest 100 20 "$M:3:0:0:300:40" "$M:0:0:0:300:600"
 expect "가림: 미러링 창 밖은 거절" 5 bin/act covertest 900 900 "$M:0:0:0:300:600"
+# 창 번호는 줄 선 차례(1부터)다. expect:<번호> 는 묶음 명령이 넘긴 창 번호다.
+expect "가림: 기대한 창이 맨 위면 통과" 0 bin/act covertest 100 100 "$M:0:0:0:300:600" "expect:1"
+expect "가림: 미러링의 다른 창이 덮으면 거절" 5 bin/act covertest 100 100 "$M:0:0:0:640:662" "$M:0:0:0:300:600" "expect:2"
+expect "가림: 기대한 창이 그 자리에 없으면 거절" 5 bin/act covertest 100 100 "$M:0:0:0:300:600" "expect:7"
 expect "가림: 창이 화면 밖으로 일부 나가도 Dock 의 투명 막은 통과" 0 bin/act covertest 100 100 "com.apple.dock:20:0:0:2048:1152" "$M:0:-100:0:300:600" "screen:0:0:2048:1152"
 expect "가림: 화면을 알려 주지 않으면 창 전체를 견줌" 5 bin/act covertest 100 100 "com.apple.dock:20:0:0:2048:1152" "$M:0:-100:0:300:600"
 expect "가림: 화면 밖으로 나간 창도 작은 막대가 덮으면 거절" 5 bin/act covertest 100 590 "com.apple.dock:20:0:560:2048:80" "$M:0:-100:0:300:600" "screen:0:0:2048:1152"
@@ -117,9 +121,15 @@ expect "창 묶기: 움직였으면 거절" 5 bin/act movetest 172451 1000 100 3
 expect "창 묶기: 크기가 바뀌었으면 거절" 5 bin/act movetest 172451 1000 100 316 695 "172451:1000:100:400:880"
 expect "창 묶기: 사라졌으면 거절" 5 bin/act movetest 172451 1000 100 316 695 "999:1000:100:316:695"
 expect "창 묶기: 인자 꼴이 틀리면 거절" 2 bin/act click 10 10 --win 1 2 3
+expect "창 묶기: 위치에 소수가 있어도 1포인트 안이면 통과" 0 bin/act movetest 5 10 10 100 100 "5:10.5:10:100:100.4"
+expect "창 묶기: 1포인트 넘게 다르면 거절" 5 bin/act movetest 5 10 10 100 100 "5:11.5:10:100:100"
+# 묶음 명령이 창 값을 번호, x, y, 너비, 높이 순서로 넘기는지 본다
+MIRRORTAP_SHOW_BIND=1 WINSPEC="172451 1000 100 316 695 2" same "창 묶기: 누르기에 창 값을 순서대로 넘김" "연습: act click 1100 300 --win 172451 1000 100 316 695" dry tap 200 400
+MIRRORTAP_SHOW_BIND=1 WINSPEC="172451 1000 100 316 695 2" same "창 묶기: 쓸어 넘기기에도 넘김" "연습: act scroll 1158 447 0 -400 --win 172451 1000 100 316 695" dry swipe up
+RC=4  has "키: 보내기 전에 맨 앞 앱이 다른 앱이면 신호 0개" "sunk=0 held=0" bin/act inttest keyfront0
+RC=10 has "키: 하나 누른 뒤 맨 앞 앱이 바뀌면 누르던 키를 떼고 멈춤" "sunk=2 held=0" bin/act inttest keyfront1
 
 # 맨 앞 앱을 정하는 규칙 (두 답이 다르면 미러링이 아닌 쪽을 믿는다)
-M=com.apple.ScreenContinuity
 same "맨 앞 앱: 두 답이 모두 미러링이면 미러링" "$M" bin/act fronttest decide "$M" "$M"
 same "맨 앞 앱: 초점 앱이 다른 앱이면 그 앱" "com.x.other" bin/act fronttest decide "$M" com.x.other
 same "맨 앞 앱: 초점 앱을 못 읽으면 NSWorkspace 의 답" "$M" bin/act fronttest decide "$M" none
@@ -189,6 +199,7 @@ RC=9 MIRRORTAP_PERM="accessibility=0 screen=1" has "점검: 손쉬운 사용 권
 RC=9 MIRRORTAP_PERM="accessibility=1 screen=0" has "점검: 화면 기록 권한이 없으면 종료값 9" "안 됨 화면 기록 권한" dry doctor
 RC=1 MIRRORTAP_PERM="$P_OK" WINSPEC="1 1000 100 316 695 9" has "점검: 창 값이 이상하면 종료값 1" "읽지 못했다" dry doctor
 expect "연습 방식이 아니면 가짜 권한 값을 거절" 2 env MIRRORTAP_PERM="$P_OK" ./mirrortap doctor
+expect "연습 방식이 아니면 창 값 찍기를 거절" 2 env MIRRORTAP_SHOW_BIND=1 ./mirrortap tap 100 100
 expect "창 값이 이상하면 거절" 1 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 7" ./mirrortap tap 100 100
 same "쓸어 넘기기: 숫자 하나는 세기" "연습: act scroll 1158 447 0 -500" dry swipe up 500
 same "쓸어 넘기기: 숫자 둘은 자리" "연습: act scroll 1050 150 0 400" dry swipe down 100 100
@@ -232,7 +243,6 @@ IMG="$FX/fake-login.png" has "앱의 로그인 화면에서는 누를 수 있음
 
 # 6-1. 글자를 읽지 못한 화면: 잠겼는지 모른다. 모르면 하지 않는다.
 BLANK="$(mktemp -d "${TMPDIR:-/tmp}/mirrortap-test.XXXXXX")"
-bin/ocr --mark 5 5 "$FX/fake-screen.png" "$BLANK/x.png" >/dev/null 2>&1   # 그림 만들기 도구가 도는지 본다
 sips -z 40 40 "$FX/fake-screen.png" --out "$BLANK/blank.png" >/dev/null 2>&1   # 글자를 읽을 수 없게 줄인 그림
 UNK=(env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$BLANK/blank.png" ./mirrortap)
 expect "모름: state 는 종료값 8" 8 "${UNK[@]}" state
