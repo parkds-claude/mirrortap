@@ -157,6 +157,8 @@ same "맨 앞 앱: 두 답이 모두 미러링이면 미러링" "$M" bin/act fro
 same "맨 앞 앱: 초점 앱이 다른 앱이면 그 앱" "com.x.other" bin/act fronttest decide "$M" com.x.other
 same "맨 앞 앱: 초점 앱을 못 읽으면 모름(NSWorkspace 하나만 믿지 않음)" "?" bin/act fronttest decide "$M" none
 same "맨 앞 앱: 초점 앱만 미러링이면 미러링이 아님" "com.x.other" bin/act fronttest decide com.x.other "$M"
+same "맨 앞 앱: 미러링이 스스로 맨 앞이 아니라고 하면 미러링이 아님" "?not-mirroring" bin/act fronttest decide "$M" "?not-mirroring"
+same "맨 앞 앱: 다른 앱이 맨 앞이고 미러링도 아니라고 하면 그 앱" "com.x.other" bin/act fronttest decide com.x.other "?not-mirroring"
 expect "맨 앞 앱: 모르면 글자를 치지 않음" 4 bin/act fronttest "?" 0 5
 expect "맨 앞 앱: 모르면 누르지 않음" 5 bin/act fronttest "?" mouse
 
@@ -194,6 +196,11 @@ same "쓸어 넘기기 기본 자리는 창 가운데" "연습: act scroll 1158 
 same "쓸어 넘기기 자리와 세기" "연습: act scroll 1050 150 250 0" dry swipe right 100 100 250
 same "글자 치기" "연습: act type 가나 ab" dry type "가나 ab"
 has  "글자로 누르기: 보내기" "연습: act click 1249 449" dry tap-text "보내기"
+has  "글자로 누르기: --up 70 은 글자 위 70픽셀을 누름" "연습: act click 1249 414" dry tap-text "보내기" --up 70
+expect "글자로 누르기: --up 이 숫자가 아니면 거절" 2 env MIRRORTAP_DRY=1 ./mirrortap tap-text "보내기" --up abc
+expect "글자로 누르기: --up 이 400 을 넘으면 거절" 2 env MIRRORTAP_DRY=1 ./mirrortap tap-text "보내기" --up 401
+expect "글자로 누르기: --up 으로 도구 막대 띠에 닿으면 거절" 2 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-screen.png" ./mirrortap tap-text "12:34" --up 100
+expect "--up 은 tap-text 에만" 2 env MIRRORTAP_DRY=1 ./mirrortap tap 10 100 --up 70
 expect "글자로 누르기: 일부만 맞는 글은 그냥은 누르지 않음" 6 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-screen.png" ./mirrortap tap-text "카카오"
 RC=6 has  "글자로 누르기: 일부만 맞는 글을 알려 줌" "--contains" dry tap-text "카카오"
 has  "글자로 누르기: --contains 는 그 글의 가운데를 누름" "연습: act click 1185 625" dry tap-text "카카오" --contains

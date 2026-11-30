@@ -19,7 +19,7 @@ MIRROR="com.apple.ScreenContinuity"
 DRY="${MIRRORTAP_DRY:-0}"
 USAGE='쓰는 법: mirrortap <명령>
   보기:   where | shot [경로] | text [--json] | find "글" | mark <x> <y> <경로> | state | wait | front | doctor
-  조작:   tap <x> <y> | tap-text "글" [몇째] [--contains] | press <x> <y> [ms] | home
+  조작:   tap <x> <y> | tap-text "글" [몇째] [--contains] [--up 픽셀] | press <x> <y> [ms] | home
           swipe up|down|left|right [세기] | swipe <방향> <x> <y> [세기] | type "글" | key <이름>
   조작 명령에 --shot <경로> 를 붙이면 화면이 멈춘 뒤 찍어서 그 경로에 둔다.
   -- 뒤의 인자는 옵션으로 읽지 않는다. 예: mirrortap type -- "--shot"'
@@ -317,12 +317,13 @@ finish() {
 }
 
 # 인자에서 --shot <경로> 와 --contains 를 뽑아낸다. -- 뒤는 그대로 둔다.
-ARGS=(); CONTAINS=0
+ARGS=(); CONTAINS=0; UP=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --) shift; while [ $# -gt 0 ]; do ARGS+=("$1"); shift; done;;
     --shot) [ $# -ge 2 ] || die 2 "--shot 뒤에 경로가 없다."; SHOT="$2"; shift 2;;
     --contains) CONTAINS=1; shift;;
+    --up) [ $# -ge 2 ] || die 2 "--up 뒤에 숫자가 없다."; UP="$2"; shift 2;;
     *) ARGS+=("$1"); shift;;
   esac
 done
@@ -334,6 +335,10 @@ case "${1:-}" in
   *) [ -z "$SHOT" ] || die 2 "--shot 은 조작 명령에만 붙인다.";;
 esac
 [ "$CONTAINS" = "0" ] || [ "$1" = "tap-text" ] || die 2 "--contains 는 tap-text 에만 붙인다."
+if [ "$UP" != "0" ]; then
+  [ "$1" = "tap-text" ] || die 2 "--up 은 tap-text 에만 붙인다."
+  need_int "$UP"; [ "$UP" -ge 1 ] && [ "$UP" -le 400 ] || die 2 "--up 은 1 에서 400 사이다: $UP"
+fi
 [ -z "$SHOT" ] || [ ! -d "$SHOT" ] || die 2 "--shot 의 경로가 폴더다: $SHOT. 그림 파일의 경로를 준다. 아무것도 하지 않았다."
 build
 
@@ -434,7 +439,9 @@ case "$1" in
     # 화면에서 글을 찾아 그 가운데를 누른다. 줄 전체가 그 글과 똑같을 때만 누른다.
     # 줄의 일부만 맞는 것은 --contains 를 붙였을 때만 누른다. 그때는 그 글의 가운데를 누른다.
     # 여러 군데면 누르지 않는다(종료값 7). 몇째 것인지 숫자로 고른다.
-    TT='쓰는 법: mirrortap tap-text "글" [몇째] [--contains]'
+    # --up <픽셀> 을 붙이면 글자에서 그만큼 위를 누른다. 홈 화면의 앱 이름은 눌러도 열리지 않는다(2026-12-01 실제 폰).
+    # 아이콘은 이름에서 70픽셀쯤 위에 있다.
+    TT='쓰는 법: mirrortap tap-text "글" [몇째] [--contains] [--up 픽셀]'
     [ $# -ge 2 ] && [ $# -le 3 ] && [ -n "$2" ] || die 2 "$TT"
     nth="${3:-}"; [ -z "$nth" ] || need_int "$nth"
     mode=exact; [ "$CONTAINS" = "1" ] && mode=contains
@@ -462,7 +469,9 @@ case "$1" in
       exit 7
     fi
     IFS=$'\t' read -r tx ty _ _ ttext <<< "$(printf '%s\n' "$HITS" | sed -n "${nth:-1}p")"
-    need_int "$tx" "$ty"; need_phone_area "$tx" "$ty"
+    need_int "$tx" "$ty"; py=$((ty - UP))
+    [ "$py" -ge 0 ] || die 2 "--up 이 너무 크다: 누를 자리가 그림 밖이다($tx,$py). 아무것도 누르지 않았다."
+    need_phone_area "$tx" "$py"
     front_begin
     # 글자를 읽은 뒤 창을 앞으로 부르는 사이 화면이 바뀌었을 수 있다. 다시 읽어 그 글이 같은 자리(20픽셀 안)에 있을 때만 누른다.
     if [ "$DRY" != "1" ] || [ -n "${MIRRORTAP_IMAGE:-}" ]; then
@@ -470,8 +479,8 @@ case "$1" in
       still="$(printf '%s\n' "$HITS" | awk -F'\t' -v x="$tx" -v y="$ty" '{dx = $1 - x; dy = $2 - y; if (dx < 0) dx = -dx; if (dy < 0) dy = -dy; if (dx <= 20 && dy <= 20) {print "yes"; exit}}')"
       [ "$still" = "yes" ] || bail 6 "화면이 바뀌어 그 글이 제자리에 없다: $2. 아무것도 누르지 않았다. 화면을 다시 본다."
     fi
-    echo "누른다: $ttext ($tx,$ty)"
-    act click "$((WX + tx / WS))" "$((WY + ty / WS))" ${BIND[@]+"${BIND[@]}"}; finish $?;;
+    echo "누른다: $ttext ($tx,$py)"
+    act click "$((WX + tx / WS))" "$((WY + py / WS))" ${BIND[@]+"${BIND[@]}"}; finish $?;;
   press)
     # 길게 누른다. 기본 800ms.
     [ $# -ge 3 ] && [ $# -le 4 ] || die 2 "쓰는 법: mirrortap press <그림 x> <그림 y> [ms]"
