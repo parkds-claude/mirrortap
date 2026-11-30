@@ -39,16 +39,15 @@ build() {
   build_one win; build_one act; build_one ocr
 }
 
+# 좌표와 크기의 꼴: 5자리까지의 정수. 앞자리 0 은 받지 않는다(bash 의 셈은 009 를 8진수로 읽다가 오류를 낸다).
+is_int() { [[ "$1" =~ ^-?(0|[1-9][0-9]{0,4})$ ]]; }
+# 창 번호의 꼴: 10자리까지의 양수. 창 번호는 좌표보다 크다(6자리가 흔하다). 셈에 넣지 않고 screencapture 에만 준다.
+is_winid() { [[ "$1" =~ ^[1-9][0-9]{0,9}$ ]]; }
 # 경고: 인자를 셈에 넣기 전에 반드시 이 검사를 거친다. bash 의 셈은 x[$(명령)] 꼴의 글자를 명령으로 실행한다.
-# 앞자리 0 도 거절한다. bash 의 셈은 009 를 8진수로 읽다가 오류를 낸다.
 need_int() {
   local v
-  for v in "$@"; do
-    [[ "$v" =~ ^-?(0|[1-9][0-9]{0,4})$ ]] || die 2 "숫자가 아니다: $v"
-  done
+  for v in "$@"; do is_int "$v" || die 2 "숫자가 아니다: $v"; done
 }
-
-is_int() { [[ "$1" =~ ^-?(0|[1-9][0-9]{0,4})$ ]]; }
 
 # 미러링 창을 찾아 WID WX WY WW WH WS 에 담는다. 스스로 끝내지 않는다: 0 찾음, 1 창 없음, 2 값이 이상함.
 # (창을 앞으로 부른 뒤에도 부르므로, 끝내는 일은 부른 쪽이 되돌리기와 함께 한다.)
@@ -62,7 +61,8 @@ find_win() {
     [ -n "${WID:-}" ] || return 1
   fi
   WS="${WS:-2}"
-  for v in "$WID" "$WX" "$WY" "$WW" "$WH" "$WS"; do is_int "$v" || return 2; done
+  is_winid "$WID" || return 2
+  for v in "$WX" "$WY" "$WW" "$WH" "$WS"; do is_int "$v" || return 2; done
   # 배율: 그림 좌표 = 창 좌표 x 배율. 레티나 화면은 2, 일반 화면은 1 이다.
   [ "$WS" -ge 1 ] && [ "$WS" -le 3 ] && [ "$WW" -ge 1 ] && [ "$WH" -ge 1 ] || return 2
 }
@@ -92,6 +92,7 @@ capture() {
 # 창을 찍어 사용자가 준 경로에 둔다. 먼저 만든 사람만 읽는 임시 파일에 찍고 옮긴다.
 # 그 경로에 이미 누구나 읽는 파일이 있어도, 옮긴 뒤의 권한은 600 이다.
 save_shot() {
+  [ ! -d "$1" ] || die 2 "그 경로는 폴더다: $1. 그림 파일의 경로를 준다. 찍지 않았다."
   tmpdir
   capture "$TMPD/out.png" || return 1
   chmod 600 "$TMPD/out.png" && mv -f -- "$TMPD/out.png" "$1"
@@ -126,31 +127,52 @@ find_now() {
 read_fail() { if [ "$1" = "1" ]; then echo "창을 찍지 못했다."; else echo "창은 찍었지만 글자를 읽지 못했다."; fi; }
 
 # 잠금 화면이면 0. 미러링 창이 맥 로그인 암호를 묻는 상태다. 한국어와 영어 글귀만 안다.
+# 앱 안의 글(예: 로그인 화면의 "login password")을 잠금으로 잘못 보지 않게, 두 글귀가 함께 있을 때만 잠금으로 본다.
 looks_locked() {
-  printf '%s\n' "$OCRTXT" | grep -q -i -E '잠겨 있음|로그인 암호를 입력|is Locked|login password'
+  local t; t="$(printf '%s\n' "$OCRTXT" | cut -f5)"
+  if printf '%s\n' "$t" | grep -q '미러링' && printf '%s\n' "$t" | grep -q '잠겨 있음'; then return 0; fi
+  if printf '%s\n' "$t" | grep -q -i 'Mirroring' && printf '%s\n' "$t" | grep -q -i 'Locked'; then return 0; fi
+  return 1
 }
 
-# 화면을 읽어 잠금 상태를 정한다: 0 열림, 8 잠김, 9 모름(글자를 하나도 읽지 못함), 1·2 읽기 실패.
+# 잠금 상태를 정해 LOCK 에 담는다: open, locked, unknown, nocapture, noread.
+# 두 가지를 본다. 조작 명령과 state, doctor 가 모두 이 함수를 쓴다.
+#   1) 화면의 글귀(looks_locked). 글자를 하나도 읽지 못하면 unknown 이다.
+#   2) 창 안의 암호 칸(act lockcheck). 언어와 상관없다. 창 구조를 다 읽지 못하면 unknown 이다.
+# 연습 방식에서는 진짜 창이 없으므로 1) 만 본다.
+LOCK=""
 lock_state() {
-  ocr_now || return $?
-  looks_locked && return 8
-  [ -n "$OCRTXT" ] || return 9
-  return 0
+  ocr_now; case $? in
+    0) ;;
+    1) LOCK=nocapture; return 0;;
+    *) LOCK=noread; return 0;;
+  esac
+  if looks_locked; then LOCK=locked; return 0; fi
+  if [ -z "$OCRTXT" ]; then LOCK=unknown; return 0; fi
+  if [ "$DRY" != "1" ]; then
+    case "$("$ACT" lockcheck 2>/dev/null)" in
+      clear) ;;
+      found) LOCK=locked; return 0;;
+      *) LOCK=unknown; return 0;;
+    esac
+  fi
+  LOCK=open
 }
 
 # 되돌리고 끝낸다. 창을 앞으로 부른 뒤에는 die 대신 이것을 쓴다.
 bail() { front_end; die "$1" "$2"; }
 
 # 경고: 잠금 화면에서 글자를 치면 맥 암호 칸에 들어간다. 조작 전에 잠금을 본다.
-# 창을 찍지 못하거나 글자를 하나도 읽지 못하면 상태를 모르는 것이다. 모르면 하지 않는다.
+# 창을 찍지 못하거나, 글자를 하나도 읽지 못하거나, 창 구조를 읽지 못하면 상태를 모르는 것이다. 모르면 하지 않는다.
 require_unlocked() {
   # 연습 방식에서 볼 그림이 없으면 건너뛴다.
   [ "$DRY" = "1" ] && [ -z "${MIRRORTAP_IMAGE:-}" ] && return 0
-  lock_state; case $? in
-    0) return 0;;
-    8) bail 8 "$LOCKMSG 아무것도 하지 않았다.";;
-    9) bail 8 "화면에서 글자를 하나도 읽지 못해서 잠겼는지 알 수 없다. 아무것도 하지 않았다. shot 으로 화면을 본다.";;
-    1) bail 1 "창을 찍지 못해서 잠겼는지 알 수 없다. 아무것도 하지 않았다.";;
+  lock_state
+  case "$LOCK" in
+    open) return 0;;
+    locked) bail 8 "$LOCKMSG 아무것도 하지 않았다.";;
+    unknown) bail 8 "화면의 글자나 창 구조를 읽지 못해서 잠겼는지 알 수 없다. 아무것도 하지 않았다. shot 으로 화면을 본다.";;
+    nocapture) bail 1 "창을 찍지 못해서 잠겼는지 알 수 없다. 아무것도 하지 않았다.";;
     *) bail 1 "글자를 읽지 못해서 잠겼는지 알 수 없다. 아무것도 하지 않았다.";;
   esac
 }
@@ -259,6 +281,7 @@ case "${1:-}" in
   *) [ -z "$SHOT" ] || die 2 "--shot 은 조작 명령에만 붙인다.";;
 esac
 [ "$CONTAINS" = "0" ] || [ "$1" = "tap-text" ] || die 2 "--contains 는 tap-text 에만 붙인다."
+[ -z "$SHOT" ] || [ ! -d "$SHOT" ] || die 2 "--shot 의 경로가 폴더다: $SHOT. 그림 파일의 경로를 준다. 아무것도 하지 않았다."
 build
 
 case "$1" in
@@ -271,15 +294,19 @@ case "$1" in
     perm="$("$ACT" perm)"; rc=0
     case "$perm" in *accessibility=1*) echo "됨    손쉬운 사용 권한";; *) echo "안 됨 손쉬운 사용 권한: 시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용"; rc=9;; esac
     case "$perm" in *screen=1*) echo "됨    화면 기록 권한";; *) echo "안 됨 화면 기록 권한: 시스템 설정 > 개인정보 보호 및 보안 > 화면 및 시스템 오디오 녹음"; rc=9;; esac
-    if find_win; then
-      echo "됨    미러링 창: 위치 $WX,$WY, 크기 ${WW}x${WH}, 배율 $WS"
-      lock_state; case $? in
-        0) echo "됨    잠기지 않음 (읽은 글 $(printf '%s\n' "$OCRTXT" | grep -c .)줄)";;
-        8) echo "안 됨 잠겨 있다: 사용자가 맥 로그인 암호를 넣는다"; [ $rc -ne 0 ] || rc=8;;
-        9) echo "안 됨 화면에서 글자를 하나도 읽지 못했다: 잠겼는지 알 수 없다"; [ $rc -ne 0 ] || rc=8;;
-        *) echo "안 됨 창을 찍거나 읽지 못했다"; [ $rc -ne 0 ] || rc=1;;
-      esac
-    else echo "안 됨 미러링 창이 없다: iPhone 미러링 앱을 켜고 아이폰에 연결한다"; [ $rc -ne 0 ] || rc=1; fi
+    find_win; case $? in
+      0)
+        echo "됨    미러링 창: 위치 $WX,$WY, 크기 ${WW}x${WH}, 배율 $WS"
+        lock_state
+        case "$LOCK" in
+          open) echo "됨    잠기지 않음 (읽은 글 $(printf '%s\n' "$OCRTXT" | grep -c .)줄)";;
+          locked) echo "안 됨 잠겨 있다: 사용자가 맥 로그인 암호를 넣는다"; [ $rc -ne 0 ] || rc=8;;
+          unknown) echo "안 됨 화면의 글자나 창 구조를 읽지 못했다: 잠겼는지 알 수 없다"; [ $rc -ne 0 ] || rc=8;;
+          *) echo "안 됨 창을 찍거나 읽지 못했다"; [ $rc -ne 0 ] || rc=1;;
+        esac;;
+      1) echo "안 됨 미러링 창이 없다: iPhone 미러링 앱을 켜고 아이폰에 연결한다"; [ $rc -ne 0 ] || rc=1;;
+      *) echo "안 됨 미러링 창의 위치나 화면 배율을 읽지 못했다"; [ $rc -ne 0 ] || rc=1;;
+    esac
     exit $rc;;
   shot)
     [ $# -le 2 ] || die 2 "쓰는 법: mirrortap shot [경로]"
@@ -313,18 +340,20 @@ case "$1" in
     # 누르기 전에 자리를 눈으로 확인한다. 지금 화면에 그 좌표를 빨간 고리로 그려 저장한다. 아무것도 누르지 않는다.
     [ $# -eq 4 ] || die 2 "쓰는 법: mirrortap mark <그림 x> <그림 y> <저장 경로>"
     need_int "$2" "$3"
+    [ ! -d "$4" ] || die 2 "그 경로는 폴더다: $4. 그림 파일의 경로를 준다."
     need_win; need_inside "$2" "$3"; tmpdir
     capture "$TMPD/mark.png" || die 1 "창을 찍지 못했다."
     "$OCR" --mark "$2" "$3" "$TMPD/mark.png" "$TMPD/marked.png" || exit $?
     chmod 600 "$TMPD/marked.png" && mv -f -- "$TMPD/marked.png" "$4" || die 1 "그림을 저장하지 못했다: $4"
     echo "$4";;
   state)
-    # ok(0), locked(8), unknown(8: 글자를 하나도 읽지 못함). 조작 명령의 잠금 검사와 같은 기준이다.
+    # ok(0), locked(8), unknown(8). 조작 명령의 잠금 검사와 같은 함수(lock_state)를 쓴다.
     need_win
-    lock_state; case $? in
-      0) echo "ok";;
-      8) echo "locked"; exit 8;;
-      9) echo "unknown"; echo "화면에서 글자를 하나도 읽지 못해서 잠겼는지 알 수 없다." >&2; exit 8;;
+    lock_state
+    case "$LOCK" in
+      open) echo "ok";;
+      locked) echo "locked"; exit 8;;
+      unknown) echo "unknown"; echo "화면의 글자나 창 구조를 읽지 못해서 잠겼는지 알 수 없다." >&2; exit 8;;
       *) die 1 "창을 찍거나 읽지 못했다.";;
     esac;;
   wait)
@@ -353,7 +382,11 @@ case "$1" in
     find_now "$2" "$mode" || die 1 "$(read_fail $?) 아무것도 누르지 않았다."
     if [ -z "$HITS" ]; then
       near=""
-      [ "$mode" = "exact" ] && find_now "$2" contains && near="$HITS"
+      if [ "$mode" = "exact" ]; then
+        # 줄의 일부만 맞는 것이 있는지 본다. 이 읽기가 실패하면 "없다"고 하지 않고 읽지 못했다고 한다.
+        find_now "$2" contains || die 1 "$(read_fail $?) 아무것도 누르지 않았다."
+        near="$HITS"
+      fi
       if [ -n "$near" ]; then
         { echo "그 글과 똑같은 줄이 없다: $2. 아무것도 누르지 않았다. 그 글이 든 줄은 아래에 있다. 이것을 누르려면 --contains 를 붙인다:"; printf '%s\n' "$near" | cut -f1,2,5; } >&2
       else

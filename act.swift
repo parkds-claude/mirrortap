@@ -40,6 +40,7 @@ for sig in [SIGINT, SIGTERM, SIGHUP] {
 // 지금 누르고 있는 키. 끊기면 거꾸로 순서로 뗀다. 떼지 않으면 맥에 Command 같은 키가 눌린 채 남는다.
 var heldKeys: [CGKeyCode] = []
 var keysSent = 0
+var typedSoFar = 0, typedTotal = 0   // type 이 지금까지 친 글자 수와 전체 글자 수
 func stopIfInterrupted() {
     if interrupted == 0 { return }
     for code in heldKeys.reversed() {
@@ -116,7 +117,8 @@ func postKey(_ code: CGKeyCode, down: Bool, flags: CGEventFlags, unicode: [UniCh
         if front != mirroringBundle {
             let partial = keysSent > 0
             releaseHeldKeys()
-            fail("키를 보내는 도중 맨 앞 앱이 바뀌었다(\(front)). " + (partial ? "일부 키만 보냈다." : "아무 키도 보내지 않았다."), partial ? 10 : 4)
+            let how = typedTotal > 0 ? "\(typedTotal)글자 가운데 앞의 \(typedSoFar)글자만 쳤다." : (partial ? "단축키의 일부 키만 보냈다. 누르던 키는 뗐다." : "아무 키도 보내지 않았다.")
+            fail("키를 보내는 도중 맨 앞 앱이 바뀌었다(\(front)). " + how, partial ? 10 : 4)
         }
         heldKeys.append(code); keysSent += 1
     }
@@ -154,7 +156,8 @@ func rectOf(_ w: [String: Any]) -> CGRect? {
     return CGRect(x: (b["X"] as? NSNumber)?.doubleValue ?? 0, y: (b["Y"] as? NSNumber)?.doubleValue ?? 0,
                   width: (b["Width"] as? NSNumber)?.doubleValue ?? 0, height: (b["Height"] as? NSNumber)?.doubleValue ?? 0)
 }
-func coverReason(_ wl: [[String: Any]], _ p: CGPoint, bundleOf: (Int32) -> String) -> String? {
+// screens: 화면들의 넓이(창 목록과 같은 좌표). 미러링 창이 화면 밖으로 일부 나가 있을 때, 보이는 부분만 견준다.
+func coverReason(_ wl: [[String: Any]], _ p: CGPoint, screens: [CGRect] = [], bundleOf: (Int32) -> String) -> String? {
     // 그 자리에 있는 미러링 창(보통 창)의 넓이. 투명 막인지 가릴 때 쓴다.
     var mirror: CGRect? = nil
     for w in wl {
@@ -162,7 +165,9 @@ func coverReason(_ wl: [[String: Any]], _ p: CGPoint, bundleOf: (Int32) -> Strin
               bundleOf((w["kCGWindowOwnerPID"] as? NSNumber)?.int32Value ?? 0) == mirroringBundle else { continue }
         mirror = r; break
     }
-    guard let mirrorRect = mirror else { return "그 자리(\(Int(p.x)),\(Int(p.y)))에 미러링 창이 없다." }
+    guard let whole = mirror else { return "그 자리(\(Int(p.x)),\(Int(p.y)))에 미러링 창이 없다." }
+    // 그 자리가 놓인 화면 안에 보이는 부분. 화면을 모르면 창 전체다.
+    let mirrorRect = screens.first(where: { $0.contains(p) }).map { whole.intersection($0) } ?? whole
     for w in wl {
         guard let r = rectOf(w) else { continue }
         if !r.contains(p) { continue }
@@ -181,29 +186,49 @@ func coverReason(_ wl: [[String: Any]], _ p: CGPoint, bundleOf: (Int32) -> Strin
 }
 func liveCoverReason(_ p: CGPoint) -> String? {
     let wl = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-    return coverReason(wl, p, bundleOf: { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier ?? "?" })
+    var ids = [CGDirectDisplayID](repeating: 0, count: 16), n: UInt32 = 0
+    CGGetActiveDisplayList(16, &ids, &n)
+    let screens = ids.prefix(Int(n)).map { CGDisplayBounds($0) }
+    return coverReason(wl, p, screens: screens, bundleOf: { NSRunningApplication(processIdentifier: $0)?.bundleIdentifier ?? "?" })
 }
 func requireMirroringAt(_ p: CGPoint, moved: Bool = false) {
     let tail = moved ? " 마우스는 그 자리로 옮겼지만 누르지 않았다." : " 마우스 신호를 보내지 않았다."
     requireAccessibility()
     if let why = liveCoverReason(p) { fail(why + tail, 5) }
 }
+// 쓸어 넘기기의 스크롤 신호를 만든다. 10걸음으로 나누고, 나눈 나머지는 마지막 걸음에 더한다.
+// 경고: 걸음마다 자리(location)를 박는다. 박지 않으면 신호가 그때의 마우스 자리로 간다.
+// 사람이 마우스를 옮기면 다른 앱이 스크롤된다.
+func scrollEvents(_ p: CGPoint, _ dx: Int32, _ dy: Int32) -> [CGEvent] {
+    let steps: Int32 = 10
+    var out: [CGEvent] = []
+    for i in 0..<steps {
+        let last = (i == steps - 1)
+        let sy = dy / steps + (last ? dy % steps : 0), sx = dx / steps + (last ? dx % steps : 0)
+        let e = CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 2, wheel1: sy, wheel2: sx, wheel3: 0)!
+        e.location = p
+        e.flags = []
+        out.append(e)
+    }
+    return out
+}
 // 미러링 창 안에 암호 칸이 있으면 잠금 화면이다. 글자 인식과 달리 언어와 상관없다.
 // 잠금 화면에서 글자를 치면 맥 로그인 암호 칸에 들어간다. 그래서 신호를 보내기 전마다 본다.
 enum LockLook { case found, clear, unknown }
-// 창 구조를 훑는다. 다 훑지 못하면(너무 깊음, 자식이 너무 많음, 읽기 오류) unknown 이다.
-func lookForSecureField(_ el: AXUIElement, _ depth: Int) -> LockLook {
-    if depth > 12 { return .unknown }
-    var role: CFTypeRef?
-    if AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &role) == .success, (role as? String) == "AXSecureTextField" { return .found }
-    var kids: CFTypeRef?
-    let err = AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &kids)
-    if err == .noValue || err == .attributeUnsupported { return .clear }   // 자식이 없는 끝 요소
-    guard err == .success, let arr = kids as? [AXUIElement] else { return .unknown }
-    if arr.count > 200 { return .unknown }
+// 요소 하나를 읽은 결과. role 이 nil 이면 종류를 읽지 못한 것, kids 가 nil 이면 자식을 읽지 못한 것이다.
+struct AXNode<N> { let role: String?; let kids: [N]? }
+// 창 구조를 훑는다. 다 훑지 못하면 unknown 이다: 종류나 자식을 읽지 못함, 너무 깊음(12 넘음), 자식이 너무 많음(200 넘음), 시간이 다 됨.
+// 읽는 방법을 인자로 받는다. 가짜 나무로 시험할 수 있게 하려는 것이다(act axtest).
+func lookForSecureField<N>(_ el: N, _ depth: Int, read: (N) -> AXNode<N>, expired: () -> Bool = { false }) -> LockLook {
+    if depth > 12 || expired() { return .unknown }
+    let node = read(el)
+    guard let role = node.role else { return .unknown }
+    if role == "AXSecureTextField" { return .found }
+    guard let kids = node.kids else { return .unknown }
+    if kids.count > 200 { return .unknown }
     var result = LockLook.clear
-    for k in arr {
-        switch lookForSecureField(k, depth + 1) {
+    for k in kids {
+        switch lookForSecureField(k, depth + 1, read: read, expired: expired) {
         case .found: return .found
         case .unknown: result = .unknown
         case .clear: break
@@ -211,25 +236,42 @@ func lookForSecureField(_ el: AXUIElement, _ depth: Int) -> LockLook {
     }
     return result
 }
+// 진짜 창 요소를 읽는다. 자식이 없는 끝 요소는 빈 목록이다. 다른 오류는 읽지 못한 것(nil)이다.
+func readAX(_ el: AXUIElement) -> AXNode<AXUIElement> {
+    var role: CFTypeRef?
+    let roleStr = AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &role) == .success ? (role as? String) : nil
+    var kids: CFTypeRef?
+    let err = AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &kids)
+    if err == .noValue || err == .attributeUnsupported { return AXNode(role: roleStr, kids: []) }
+    guard err == .success, let arr = kids as? [AXUIElement] else { return AXNode(role: roleStr, kids: nil) }
+    return AXNode(role: roleStr, kids: arr)
+}
+// 미러링 앱의 창 구조에서 암호 칸을 찾는다. nil 은 앱이 켜져 있지 않은 것이다.
+// 요소 하나를 읽는 데 0.5초, 전체에 1.5초를 넘기지 않는다. 넘기면 모름이다.
+func lookAtMirroringLock() -> LockLook? {
+    guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: mirroringBundle).first else { return nil }
+    let el = AXUIElementCreateApplication(app.processIdentifier)
+    AXUIElementSetMessagingTimeout(el, 0.5)
+    let deadline = Date().addingTimeInterval(1.5)
+    return lookForSecureField(el, 0, read: readAX, expired: { Date() > deadline })
+}
 // partial: 이미 일부를 보냈으면 true. 그때는 종료값 10 을 낸다(8 은 아무것도 보내지 않았다는 뜻이다).
 func requireNoPasswordField(sent: String, partial: Bool = false) {
     let code: Int32 = partial ? 10 : 8
-    guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: mirroringBundle).first else {
+    switch lookAtMirroringLock() {
+    case .some(.clear): return
+    case .none:
+        releaseHeldKeys()
         fail("iPhone 미러링 앱이 켜져 있지 않다. " + sent, partial ? 10 : 1)
-    }
-    let el = AXUIElementCreateApplication(app.processIdentifier)
-    AXUIElementSetMessagingTimeout(el, 0.5)   // 앱이 멈춰 있어도 0.5초 넘게 기다리지 않는다
-    switch lookForSecureField(el, 0) {
-    case .clear: return
-    case .found:
+    case .some(.found):
         releaseHeldKeys()
         fail("iPhone 미러링 창에 암호 칸이 있다(잠금 화면). " + sent + " 사용자가 맥 로그인 암호를 직접 넣어야 한다.", code)
-    case .unknown:
+    case .some(.unknown):
         releaseHeldKeys()
         fail("iPhone 미러링 창의 구조를 다 읽지 못해서 잠겼는지 알 수 없다. " + sent, code)
     }
 }
-guard a.count >= 2 else { fail("쓰는 법: act where|front|perm|covertest|fronttest|restore|hover|click|press|scroll|type|key") }
+guard a.count >= 2 else { fail("쓰는 법: act where|front|perm|lockcheck|covertest|fronttest|axtest|scrolltest|restore|hover|click|press|scroll|type|key") }
 switch a[1] {
 case "where":
     let l = CGEvent(source: nil)!.location
@@ -241,20 +283,76 @@ case "fronttest":
     guard a.count == 5 else { fail("쓰는 법: act fronttest <식별 이름> <친 글자 수> <전체 글자 수>") }
     if let (code, why) = frontProblem(front: a[2], typed: Int(num(3)), total: Int(num(4))) { fail(why, code) }
     print("ok")
+case "scrolltest":
+    // 쓰는 법: act scrolltest <x> <y> <dx> <dy>   만들 스크롤 신호의 자리와 양을 찍는다. 신호를 보내지 않는다.
+    let p = CGPoint(x: num(2), y: num(3))
+    var sumX: Int64 = 0, sumY: Int64 = 0, pinned = true
+    let ev = scrollEvents(p, Int32(num(4)), Int32(num(5)))
+    for e in ev {
+        if e.location != p { pinned = false }
+        sumY += e.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)
+        sumX += e.getIntegerValueField(.scrollWheelEventPointDeltaAxis2)
+    }
+    print("steps=\(ev.count) pinned=\(pinned ? 1 : 0) dx=\(sumX) dy=\(sumY)")
+case "axtest":
+    // 쓰는 법: act axtest <나무>   가짜 창 구조로 암호 칸 찾기를 본다. 신호를 보내지 않는다.
+    // 나무: G(자식,자식,...) 묶음, L 끝 요소, S 암호 칸, R 종류를 읽지 못한 요소, C 자식을 읽지 못한 요소, D<숫자> 그만큼 깊은 묶음, W<숫자> 자식이 그만큼 많은 묶음.
+    guard a.count == 3 else { fail("쓰는 법: act axtest <나무>") }
+    final class T { var role: String? = "AXGroup"; var kids: [T]? = [] }
+    let chars = Array(a[2]); var pos = 0
+    func parse() -> T {
+        guard pos < chars.count else { fail("나무 꼴이 틀리다") }
+        let c = chars[pos]; pos += 1
+        let t = T()
+        func number() -> Int { var n = 0; while pos < chars.count, let d = chars[pos].wholeNumberValue { n = n * 10 + d; pos += 1 }; return n }
+        switch c {
+        case "L": break
+        case "S": t.role = "AXSecureTextField"
+        case "R": t.role = nil
+        case "C": t.kids = nil
+        case "D": var cur = t; for _ in 0..<number() { let k = T(); cur.kids = [k]; cur = k }
+        case "W": t.kids = (0..<number()).map { _ in T() }
+        case "G":
+            guard pos < chars.count, chars[pos] == "(" else { fail("나무 꼴이 틀리다") }
+            pos += 1; var ks: [T] = []
+            while pos < chars.count, chars[pos] != ")" { ks.append(parse()); if pos < chars.count, chars[pos] == "," { pos += 1 } }
+            guard pos < chars.count else { fail("나무 꼴이 틀리다") }
+            pos += 1; t.kids = ks
+        default: fail("나무 꼴이 틀리다: \(c)")
+        }
+        return t
+    }
+    switch lookForSecureField(parse(), 0, read: { AXNode(role: $0.role, kids: $0.kids) }) {
+    case .clear: print("clear")
+    case .found: print("found"); exit(8)
+    case .unknown: print("unknown"); exit(8)
+    }
 case "covertest":
-    // 쓰는 법: act covertest <x> <y> <"식별이름:layer:x:y:너비:높이" ...>   앞에서 뒤 순서. 신호를 보내지 않는다.
+    // 쓰는 법: act covertest <x> <y> <"식별이름:layer:x:y:너비:높이" ...> ["screen:x:y:너비:높이" ...]   창은 앞에서 뒤 순서. 신호를 보내지 않는다.
     let p = CGPoint(x: num(2), y: num(3))
     var names: [Int32: String] = [:]
     var wl: [[String: Any]] = []
+    var screens: [CGRect] = []
     for (i, spec) in a.dropFirst(4).enumerated() {
         let f = spec.split(separator: ":").map(String.init)
+        if f.count == 5, f[0] == "screen", let x = Double(f[1]), let y = Double(f[2]), let w = Double(f[3]), let h = Double(f[4]) {
+            screens.append(CGRect(x: x, y: y, width: w, height: h)); continue
+        }
         guard f.count == 6, let layer = Int(f[1]), let x = Double(f[2]), let y = Double(f[3]), let w = Double(f[4]), let h = Double(f[5]) else { fail("창 꼴이 틀리다: \(spec)") }
         names[Int32(i + 1)] = f[0]
         wl.append(["kCGWindowLayer": layer, "kCGWindowOwnerPID": i + 1, "kCGWindowAlpha": 1.0,
                    "kCGWindowBounds": ["X": x, "Y": y, "Width": w, "Height": h]])
     }
-    if let why = coverReason(wl, p, bundleOf: { names[$0] ?? "?" }) { fail(why, 5) }
+    if let why = coverReason(wl, p, screens: screens, bundleOf: { names[$0] ?? "?" }) { fail(why, 5) }
     print("ok")
+case "lockcheck":
+    // 미러링 창에 암호 칸이 있는지만 읽는다. 신호를 보내지 않는다. clear(0), found(8), unknown(8), norun(1).
+    switch lookAtMirroringLock() {
+    case .some(.clear): print("clear")
+    case .some(.found): print("found"); exit(8)
+    case .some(.unknown): print("unknown"); exit(8)
+    case .none: print("norun"); exit(1)
+    }
 case "perm":
     // 권한을 읽기만 한다. 권한 창을 띄우지 않는다.
     print("accessibility=\(AXIsProcessTrusted() ? 1 : 0) screen=\(CGPreflightScreenCaptureAccess() ? 1 : 0)")
@@ -270,6 +368,7 @@ case "click":
     requireNoPasswordField(sent: "누르지 않았다.")
     mouse(.mouseMoved, p); nap(200_000)
     requireMirroringAt(p, moved: true)   // 기다리는 0.2초 사이에 다른 창이 덮었는지 다시 본다
+    requireNoPasswordField(sent: "마우스는 그 자리로 옮겼지만 누르지 않았다.")   // 그사이 잠금 화면이 떴는지도 다시 본다
     mouse(.leftMouseDown, p); nap(80_000)
     mouse(.leftMouseUp, p)
     // 경고: 이 기다림을 지우지 말 것. 프로그램이 바로 끝나면 '손 뗌' 신호가 빠져 길게 누르기가 된다(2026-11-30).
@@ -282,6 +381,7 @@ case "press":
     requireNoPasswordField(sent: "누르지 않았다.")
     mouse(.mouseMoved, p); nap(200_000)
     requireMirroringAt(p, moved: true)
+    requireNoPasswordField(sent: "마우스는 그 자리로 옮겼지만 누르지 않았다.")
     mouse(.leftMouseDown, p); nap(UInt32(ms * 1000))
     mouse(.leftMouseUp, p)
     nap(300_000)
@@ -292,14 +392,12 @@ case "scroll":
     requireNoPasswordField(sent: "쓸어 넘기지 않았다.")
     mouse(.mouseMoved, p); nap(200_000)
     requireMirroringAt(p, moved: true)
-    let steps: Int32 = 10
-    for i in 0..<steps {
+    requireNoPasswordField(sent: "마우스는 그 자리로 옮겼지만 쓸어 넘기지 않았다.")
+    let events = scrollEvents(p, dx, dy)
+    for (i, e) in events.enumerated() {
         // 걸음마다 그 자리의 맨 위 창을 다시 본다. 도중에 다른 창이 덮으면 남은 걸음을 보내지 않는다.
-        if i > 0, let why = liveCoverReason(p) { fail(why + " 쓸어 넘기기를 \(steps) 걸음 가운데 \(i) 걸음에서 멈췄다.", 11) }
-        // 나눈 나머지는 마지막 걸음에 더한다.
-        let last = (i == steps - 1)
-        let sy = dy / steps + (last ? dy % steps : 0), sx = dx / steps + (last ? dx % steps : 0)
-        CGEvent(scrollWheelEvent2Source: src, units: .pixel, wheelCount: 2, wheel1: sy, wheel2: sx, wheel3: 0)!.post(tap: .cghidEventTap)
+        if i > 0, let why = liveCoverReason(p) { fail(why + " 쓸어 넘기기를 \(events.count) 걸음 가운데 \(i) 걸음에서 멈췄다.", 11) }
+        e.post(tap: .cghidEventTap)
         nap(20_000)
     }
     nap(300_000)
@@ -307,13 +405,14 @@ case "type":
     guard a.count == 3 else { fail("쓰는 법: act type <글>") }
     let total = a[2].count
     var typed = 0
+    typedTotal = total
     for ch in a[2] {
         requireMirroringFront(typed: typed, total: total)   // 긴 글을 치는 도중에 맨 앞 앱이 바뀌면 멈춘다
         let u = Array(String(ch).utf16)
         // flags 를 비운다. 사람이 Command 같은 키를 누르고 있어도 글자가 단축키가 되지 않게 한다.
         postKey(0, down: true, flags: [], unicode: u); nap(25_000)
         postKey(0, down: false, flags: [], unicode: u); nap(25_000)
-        typed += 1
+        typed += 1; typedSoFar = typed
     }
     nap(200_000)
 case "key":
