@@ -140,17 +140,10 @@ func keyTap(_ code: CGKeyCode) {
 // 경고: 마우스 신호는 그 자리의 맨 위 창으로 간다. 맨 위 창이 iPhone 미러링이 아니면 보내지 않는다.
 // 2026-11-30 에 다른 앱 창이 미러링 창을 덮은 것을 모르고 눌러서 누르기 3번이 그 앱에 닿았다.
 // 창 목록은 앞에서 뒤 순서다. 미러링 창을 만나기 전에 다른 앱의 창이 그 자리를 덮고 있으면 거절한다.
-// 건너뛰는 것은 둘뿐이다: 미러링 앱 자신의 떠 있는 조각(도구 막대), 그리고 아래 목록의 앱이 띄운 떠 있는 창.
-// 목록의 앱은 화면을 통째로 덮는 투명 막을 늘 띄워 둔다. 누르기를 받지 않는다.
-// 다른 앱의 막 때문에 막히면 MIRRORTAP_PASS_THROUGH 에 그 앱의 식별 이름을 쉼표로 이어 준다. 사람이 정한다.
-let passThrough: Set<String> = {
-    var s: Set<String> = ["com.apple.dock", "com.apple.WindowManager"]
-    for b in (ProcessInfo.processInfo.environment["MIRRORTAP_PASS_THROUGH"] ?? "").split(separator: ",") {
-        s.insert(b.trimmingCharacters(in: .whitespaces))
-    }
-    return s
-}()
-// 창 목록과 자리를 받아, 그 자리의 맨 위 창이 미러링이면 nil, 아니면 거절하는 까닭을 돌려준다. 시험할 수 있게 따로 둔다.
+// 건너뛰는 것은 둘뿐이다: 미러링 앱 자신의 떠 있는 조각(도구 막대), 그리고 아래 두 앱이 띄운 떠 있는 창 가운데
+// 미러링 창의 보이는 부분을 통째로 덮는 것. 두 앱은 화면 전체에 투명 막을 늘 띄워 둔다.
+// 이 목록을 늘리는 길(환경 변수 같은 것)은 두지 않는다. 누르기를 받는 창을 건너뛰게 되면 신호가 그 창으로 간다.
+let passThrough: Set<String> = ["com.apple.dock", "com.apple.WindowManager"]
 func rectOf(_ w: [String: Any]) -> CGRect? {
     guard let b = w["kCGWindowBounds"] as? [String: Any] else { return nil }
     return CGRect(x: (b["X"] as? NSNumber)?.doubleValue ?? 0, y: (b["Y"] as? NSNumber)?.doubleValue ?? 0,
@@ -237,9 +230,11 @@ func lookForSecureField<N>(_ el: N, _ depth: Int, read: (N) -> AXNode<N>, expire
     return result
 }
 // 진짜 창 요소를 읽는다. 자식이 없는 끝 요소는 빈 목록이다. 다른 오류는 읽지 못한 것(nil)이다.
-func readAX(_ el: AXUIElement) -> AXNode<AXUIElement> {
+// expired: 시간이 다 됐는지. 종류를 읽은 뒤 자식을 읽기 전에도 본다. 다 됐으면 자식을 읽지 않고 "읽지 못함"으로 돌려준다.
+func readAX(_ el: AXUIElement, expired: () -> Bool = { false }) -> AXNode<AXUIElement> {
     var role: CFTypeRef?
     let roleStr = AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &role) == .success ? (role as? String) : nil
+    if expired() { return AXNode(role: roleStr, kids: nil) }
     var kids: CFTypeRef?
     let err = AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &kids)
     if err == .noValue || err == .attributeUnsupported { return AXNode(role: roleStr, kids: []) }
@@ -247,13 +242,15 @@ func readAX(_ el: AXUIElement) -> AXNode<AXUIElement> {
     return AXNode(role: roleStr, kids: arr)
 }
 // 미러링 앱의 창 구조에서 암호 칸을 찾는다. nil 은 앱이 켜져 있지 않은 것이다.
-// 요소 하나를 읽는 데 0.5초, 전체에 1.5초를 넘기지 않는다. 넘기면 모름이다.
+// 요소 하나를 읽는 데 0.5초까지 기다린다. 시작하고 1.5초가 지나면 새 읽기를 시작하지 않고 모름으로 끝낸다.
+// 그때 하고 있던 읽기 하나는 끝까지 가므로, 가장 길면 2초쯤 걸린다.
 func lookAtMirroringLock() -> LockLook? {
     guard let app = NSRunningApplication.runningApplications(withBundleIdentifier: mirroringBundle).first else { return nil }
     let el = AXUIElementCreateApplication(app.processIdentifier)
     AXUIElementSetMessagingTimeout(el, 0.5)
     let deadline = Date().addingTimeInterval(1.5)
-    return lookForSecureField(el, 0, read: readAX, expired: { Date() > deadline })
+    let expired = { Date() > deadline }
+    return lookForSecureField(el, 0, read: { readAX($0, expired: expired) }, expired: expired)
 }
 // partial: 이미 일부를 보냈으면 true. 그때는 종료값 10 을 낸다(8 은 아무것도 보내지 않았다는 뜻이다).
 func requireNoPasswordField(sent: String, partial: Bool = false) {
@@ -297,7 +294,10 @@ case "scrolltest":
 case "axtest":
     // 쓰는 법: act axtest <나무>   가짜 창 구조로 암호 칸 찾기를 본다. 신호를 보내지 않는다.
     // 나무: G(자식,자식,...) 묶음, L 끝 요소, S 암호 칸, R 종류를 읽지 못한 요소, C 자식을 읽지 못한 요소, D<숫자> 그만큼 깊은 묶음, W<숫자> 자식이 그만큼 많은 묶음.
-    guard a.count == 3 else { fail("쓰는 법: act axtest <나무>") }
+    // 둘째 인자 <n> 을 주면 요소를 n개 읽은 뒤부터 시간이 다 된 것으로 본다(시간 제한 시험).
+    guard a.count == 3 || a.count == 4 else { fail("쓰는 법: act axtest <나무> [n]") }
+    let expireAfter = a.count == 4 ? Int(num(3)) : Int.max
+    var readCount = 0
     final class T { var role: String? = "AXGroup"; var kids: [T]? = [] }
     let chars = Array(a[2]); var pos = 0
     func parse() -> T {
@@ -322,7 +322,7 @@ case "axtest":
         }
         return t
     }
-    switch lookForSecureField(parse(), 0, read: { AXNode(role: $0.role, kids: $0.kids) }) {
+    switch lookForSecureField(parse(), 0, read: { readCount += 1; return AXNode(role: $0.role, kids: $0.kids) }, expired: { readCount >= expireAfter }) {
     case .clear: print("clear")
     case .found: print("found"); exit(8)
     case .unknown: print("unknown"); exit(8)
@@ -367,8 +367,8 @@ case "click":
     requireMirroringAt(p)   // 자리 검사가 먼저다. 미러링 창이 없으면 여기서 끝난다
     requireNoPasswordField(sent: "누르지 않았다.")
     mouse(.mouseMoved, p); nap(200_000)
-    requireMirroringAt(p, moved: true)   // 기다리는 0.2초 사이에 다른 창이 덮었는지 다시 본다
-    requireNoPasswordField(sent: "마우스는 그 자리로 옮겼지만 누르지 않았다.")   // 그사이 잠금 화면이 떴는지도 다시 본다
+    requireNoPasswordField(sent: "마우스는 그 자리로 옮겼지만 누르지 않았다.")   // 그사이 잠금 화면이 떴는지 다시 본다(길면 2초쯤 걸린다)
+    requireMirroringAt(p, moved: true)   // 맨 위 창 검사가 마지막이다. 누르는 신호 바로 앞에서 본다
     mouse(.leftMouseDown, p); nap(80_000)
     mouse(.leftMouseUp, p)
     // 경고: 이 기다림을 지우지 말 것. 프로그램이 바로 끝나면 '손 뗌' 신호가 빠져 길게 누르기가 된다(2026-11-30).
@@ -380,8 +380,8 @@ case "press":
     requireMirroringAt(p)   // 자리 검사가 먼저다. 미러링 창이 없으면 여기서 끝난다
     requireNoPasswordField(sent: "누르지 않았다.")
     mouse(.mouseMoved, p); nap(200_000)
-    requireMirroringAt(p, moved: true)
     requireNoPasswordField(sent: "마우스는 그 자리로 옮겼지만 누르지 않았다.")
+    requireMirroringAt(p, moved: true)   // 맨 위 창 검사가 마지막이다
     mouse(.leftMouseDown, p); nap(UInt32(ms * 1000))
     mouse(.leftMouseUp, p)
     nap(300_000)
@@ -391,8 +391,8 @@ case "scroll":
     requireMirroringAt(p)   // 자리 검사가 먼저다. 미러링 창이 없으면 여기서 끝난다
     requireNoPasswordField(sent: "쓸어 넘기지 않았다.")
     mouse(.mouseMoved, p); nap(200_000)
-    requireMirroringAt(p, moved: true)
     requireNoPasswordField(sent: "마우스는 그 자리로 옮겼지만 쓸어 넘기지 않았다.")
+    requireMirroringAt(p, moved: true)   // 맨 위 창 검사가 마지막이다
     let events = scrollEvents(p, dx, dy)
     for (i, e) in events.enumerated() {
         // 걸음마다 그 자리의 맨 위 창을 다시 본다. 도중에 다른 창이 덮으면 남은 걸음을 보내지 않는다.
