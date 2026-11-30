@@ -35,7 +35,7 @@ has() {
 }
 
 bash -n mirrortap && ok "bash 문법" || bad "bash 문법"
-./mirrortap front >/dev/null 2>&1 || { bad "빌드"; echo "빌드가 안 돼서 멈춘다."; exit 1; }
+"${TO[@]}" ./mirrortap front >/dev/null 2>&1 || { bad "빌드"; echo "빌드가 안 돼서 멈춘다."; exit 1; }
 swiftc -typecheck act.swift >/dev/null 2>&1 && swiftc -typecheck win.swift >/dev/null 2>&1 && swiftc -typecheck ocr.swift >/dev/null 2>&1 && ok "Swift 형 검사" || bad "Swift 형 검사"
 ok "빌드"
 
@@ -52,7 +52,7 @@ expect "swipe 글자 세기는 거절" 2 ./mirrortap swipe up 1 1 PATH
 expect "key 인자 없음은 거절" 2 ./mirrortap key
 
 # 2. 신호 프로그램의 안전 장치 (창이 없는 먼 자리를 쓴다. 검사가 먼저라 마우스는 움직이지 않는다)
-case "$(bin/act perm)" in
+case "$("${TO[@]}" bin/act perm)" in
   *accessibility=1*)
     expect "창이 없는 자리 누르기는 거절" 5 bin/act click -90000 -90000
     expect "창이 없는 자리 올리기는 거절" 5 bin/act hover -90000 -90000
@@ -100,13 +100,30 @@ RC=8 same   "암호 칸: 모르는 것이 있어도 암호 칸이 보이면 foun
 RC=8 same   "암호 칸: 시간이 다 되면 unknown" "unknown" bin/act axtest "G(L,G(L,L),L)" 2
 same   "암호 칸: 시간 안에 다 훑으면 clear" "clear" bin/act axtest "G(L,G(L,L),L)" 99
 
-# 끊김 처리 (신호를 보내지 않고 센다. 끊김 표시가 선 뒤에는 누르는 신호가 하나도 나가면 안 된다)
-expect "끊김: 마우스를 누르기 전에 끊기면 누르지 않음" 130 bin/act inttest mouse
-expect "끊김: 키를 누르기 전에 끊기면 누르지 않음" 130 bin/act inttest key
-expect "끊김: 쓸어 넘기기 전에 끊기면 보내지 않음" 130 bin/act inttest scroll
-RC=130 has "끊김: 누르던 키 2개를 떼고 끝냄" "released=2 held=0" bin/act inttest held
-OUT="$(bin/act inttest mouse 2>&1; bin/act inttest key 2>&1; bin/act inttest scroll 2>&1)"
-case "$OUT" in *sent=*) bad "끊김: 끊긴 뒤에 신호가 나감";; *) ok "끊김: 끊긴 뒤에 나간 신호가 없음";; esac
+# 끊김 처리 (신호를 보내지 않고 센다. 진짜 조작이 쓰는 함수를 그대로 부른다)
+# sunk 는 나간 신호의 수다. 끊김 표시가 선 뒤에는 누르는 신호가 하나도 나가면 안 된다.
+RC=130 has "끊김: 마우스를 누르기 전에 끊기면 신호 0개" "sunk=0 held=0 down=0" bin/act inttest mouse
+RC=130 has "끊김: 키를 누르기 전에 끊기면 신호 0개" "sunk=0 held=0 down=0" bin/act inttest key
+RC=130 has "끊김: 쓸어 넘기기 전에 끊기면 신호 0개" "sunk=0 held=0 down=0" bin/act inttest scroll
+RC=130 has "끊김: 누르던 키 2개를 떼고 끝냄(누름 2 + 뗌 2)" "sunk=4 held=0 down=0" bin/act inttest held
+RC=130 has "끊김: 누르던 마우스를 떼고 끝냄(누름 1 + 뗌 1)" "sunk=2 held=0 down=0" bin/act inttest mousedown
+RC=11  has "쓸어 넘기다 다른 창이 덮으면 3걸음에서 멈춤" "sunk=3 held=0 down=0" bin/act inttest scrollcover
+OUT="$(for k in mouse key scroll held mousedown scrollcover; do "${TO[@]}" bin/act inttest $k 2>&1; done)"
+case "$OUT" in *"끊김을 놓쳤다"*) bad "끊김: 끊긴 뒤에도 계속 감";; *) ok "끊김: 끊긴 뒤에 계속 간 경우가 없음";; esac
+
+# 창이 그대로인지의 판정 (묶음 명령이 읽은 창이 신호 직전에도 그 자리에 있어야 한다)
+expect "창 묶기: 그대로면 통과" 0 bin/act movetest 172451 1000 100 316 695 "172451:1000:100:316:695"
+expect "창 묶기: 움직였으면 거절" 5 bin/act movetest 172451 1000 100 316 695 "172451:1040:100:316:695"
+expect "창 묶기: 크기가 바뀌었으면 거절" 5 bin/act movetest 172451 1000 100 316 695 "172451:1000:100:400:880"
+expect "창 묶기: 사라졌으면 거절" 5 bin/act movetest 172451 1000 100 316 695 "999:1000:100:316:695"
+expect "창 묶기: 인자 꼴이 틀리면 거절" 2 bin/act click 10 10 --win 1 2 3
+
+# 맨 앞 앱을 정하는 규칙 (두 답이 다르면 미러링이 아닌 쪽을 믿는다)
+M=com.apple.ScreenContinuity
+same "맨 앞 앱: 두 답이 모두 미러링이면 미러링" "$M" bin/act fronttest decide "$M" "$M"
+same "맨 앞 앱: 초점 앱이 다른 앱이면 그 앱" "com.x.other" bin/act fronttest decide "$M" com.x.other
+same "맨 앞 앱: 초점 앱을 못 읽으면 NSWorkspace 의 답" "$M" bin/act fronttest decide "$M" none
+same "맨 앞 앱: NSWorkspace 가 다른 앱이면 그 앱" "com.x.other" bin/act fronttest decide com.x.other "$M"
 
 # 쓸어 넘기기 신호 (만들기만 한다. 걸음마다 자리가 박혔는지, 양의 합이 맞는지 본다)
 same "스크롤 신호: 자리가 박히고 양의 합이 맞음" "steps=10 pinned=1 dx=0 dy=-405" bin/act scrolltest 500 300 0 -405
@@ -119,7 +136,7 @@ expect "맨 앞 앱: 치다가 바뀌면 일부 보냄" 10 bin/act fronttest com
 
 # 3. 글자 읽기 (가짜 화면 그림, 자리 차이 15픽셀 안)
 if true; then
-  OUT="$(bin/ocr tests/fixtures/fake-screen.png)"
+  OUT="$("${TO[@]}" bin/ocr tests/fixtures/fake-screen.png)"
   while IFS=$'\t' read -r ex ey etext; do
     line="$(printf '%s\n' "$OUT" | awk -F'\t' -v t="$etext" '$5 == t {print $1 "\t" $2; exit}')"
     if [ -z "$line" ]; then bad "글자 읽기: '$etext' 를 못 찾음"; continue; fi
@@ -159,6 +176,7 @@ has  "홈: 확인한 창 크기에서는 도구 막대의 단추를 누름" "연
 WINSPEC="1 1000 100 400 880 2" same "홈: 창 크기가 다르면 단축키" "연습: act key home" dry home
 WINSPEC="1 1000 100 695 316 2" same "홈: 가로 화면이면 단축키" "연습: act key home" dry home
 same "기다리기: 멈춘 화면" "ok" dry wait
+for c in where front doctor state wait; do expect "보는 명령 $c: 남는 인자는 거절" 2 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-screen.png" ./mirrortap $c extra; done
 WINSPEC="172451 1000 100 316 695 2" same "창 번호가 6자리여도 됨" "연습: act click 1100 300" dry tap 200 400
 WINSPEC="4000000000 1000 100 316 695 2" same "창 번호가 10자리여도 됨" "연습: act click 1100 300" dry tap 200 400
 MARK2="${TMPDIR:-/tmp}/mirrortap-test-mark2.$$"
@@ -181,6 +199,8 @@ expect "누르기: 창의 도구 막대 자리는 거절" 2 env MIRRORTAP_DRY=1 
 expect "길게 누르기: 창의 도구 막대 자리는 거절" 2 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-screen.png" ./mirrortap press 480 38
 expect "쓸어 넘기기: 창의 도구 막대 자리는 거절" 2 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-screen.png" ./mirrortap swipe up 300 20
 same "누르기: 도구 막대 바로 아래는 누름" "연습: act click 1100 136" dry tap 200 72
+expect "글자로 누르기: 도구 막대 띠 안의 글은 거절" 2 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-top.png" ./mirrortap tap-text "편집"
+IMG="$FX/fake-top.png" has "글자로 누르기: 띠 아래의 글은 누름" "연습: act click" dry tap-text "완료"
 expect "누르기: 음수 좌표는 거절" 2 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-screen.png" ./mirrortap tap -5 100
 expect "길게 누르기: 시간이 범위 밖이면 거절" 2 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" ./mirrortap press 10 10 5001
 expect "키: 모르는 이름은 거절" 2 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" ./mirrortap key paste
@@ -255,6 +275,7 @@ RC=1 has "찍기: 없는 폴더에는 두지 못했다고 알림" "두지 못했
 expect "찍기: 없는 폴더는 종료값 1" 1 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-screen.png" ./mirrortap shot "$T/no-such-dir/x.png"
 expect "조작 뒤 찍기: 없는 폴더는 종료값 12" 12 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-screen.png" ./mirrortap tap 100 100 --shot "$T/no-such-dir/x.png"
 expect "찍기: 경로가 폴더면 거절" 2 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-screen.png" ./mirrortap shot "$T"
+RC=1 has "자리 표시: 없는 폴더에는 두지 못했다고 알림" "두지 못했다" dry mark 498 699 "$T/no-such-dir/x.png"
 expect "자리 표시: 경로가 폴더면 거절" 2 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-screen.png" ./mirrortap mark 10 10 "$T"
 expect "조작 뒤 찍기: 경로가 폴더면 조작 전에 거절" 2 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-screen.png" ./mirrortap tap 100 100 --shot "$T"
 P="$(dry shot 2>/dev/null)"; case "$P" in */mirrortap-shot.*/shot.png) ok "경로를 안 주면 새 임시 폴더에 찍음";; *) bad "기본 경로가 이상함: $P";; esac

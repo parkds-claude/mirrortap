@@ -204,6 +204,7 @@ require_unlocked() {
 # 마우스 · 키보드 신호는 맨 위 창과 맨 앞 앱으로 간다. 다른 앱 창이 미러링 창을 덮고 있을 수 있다.
 # 그래서 미러링 창을 맨 앞으로 부르고, 신호를 보낸 뒤 쓰던 앱을 다시 맨 앞으로 돌린다.
 PREV=""; OLDPOS=""; FRONTED=0
+BIND=()   # 연습 방식에서는 비어 있다. 펼칠 때는 ${BIND[@]+"${BIND[@]}"} 로 쓴다(이 맥의 bash 3.2 는 set -u 에서 빈 배열을 오류로 본다)
 front_begin() {
   if [ "$DRY" = "1" ]; then
     # 연습 방식: 창을 부르지 않는다. 부른 뒤의 화면 검사만 똑같이 한다.
@@ -229,6 +230,8 @@ front_begin() {
   find_win || bail 1 "iPhone 미러링 창이 사라졌거나 위치를 읽지 못했다. 아무것도 누르지 않았다."
   b="$WID $WX $WY $WW $WH $WS"
   [ "$a" = "$b" ] || bail 5 "iPhone 미러링 창이 움직이는 중이다. 아무것도 누르지 않았다."
+  # 이 창의 번호와 위치를 마우스 신호에 묶어 넘긴다. 신호 직전에 창이 그대로인지 act 가 다시 본다.
+  BIND=(--win "$WID" "$WX" "$WY" "$WW" "$WH")
   # 앞으로 온 뒤에 잠금 화면이 뜰 수 있다. 신호를 보내기 직전에 한 번 더 본다.
   require_unlocked
 }
@@ -245,7 +248,7 @@ front_end() {
 
 # 신호를 보낸다. 연습 방식에서는 보낼 것을 찍기만 한다.
 act() {
-  if [ "$DRY" = "1" ]; then echo "연습: act $*"; return 0; fi
+  if [ "$DRY" = "1" ]; then echo "연습: act $*"; return 0; fi   # 연습 방식에서는 BIND 가 비어 있어 찍히지 않는다
   "$ACT" "$@"
 }
 
@@ -310,11 +313,14 @@ build
 
 case "$1" in
   where)
+    [ $# -eq 1 ] || die 2 "쓰는 법: mirrortap where"
     need_win; echo "창번호 $WID, 위치 $WX,$WY, 크기 ${WW}x${WH}, 배율 $WS (그림은 가로 $((WW*WS)) 세로 $((WH*WS)) 픽셀)";;
   front)
+    [ $# -eq 1 ] || die 2 "쓰는 법: mirrortap front"
     "$ACT" front;;
   doctor)
     # 준비가 됐는지 본다. 아무것도 누르지 않는다.
+    [ $# -eq 1 ] || die 2 "쓰는 법: mirrortap doctor"
     if [ -n "${MIRRORTAP_PERM:-}" ]; then perm="$MIRRORTAP_PERM"; else perm="$("$ACT" perm)"; fi
     rc=0
     case "$perm" in *accessibility=1*) echo "됨    손쉬운 사용 권한";; *) echo "안 됨 손쉬운 사용 권한: 시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용"; rc=9;; esac
@@ -365,10 +371,11 @@ case "$1" in
     need_win; need_inside "$2" "$3"; tmpdir
     capture "$TMPD/mark.png" || die 1 "창을 찍지 못했다."
     "$OCR" --mark "$2" "$3" "$TMPD/mark.png" "$TMPD/marked.png" || exit $?
-    chmod 600 "$TMPD/marked.png" && mv -f -- "$TMPD/marked.png" "$4" || die 1 "그림을 저장하지 못했다: $4"
+    chmod 600 "$TMPD/marked.png" && mv -f -- "$TMPD/marked.png" "$4" 2>/dev/null || die 1 "$(shot_fail 2 "$4")"
     echo "$4";;
   state)
     # ok(0), locked(8), unknown(8). 조작 명령의 잠금 검사와 같은 함수(lock_state)를 쓴다.
+    [ $# -eq 1 ] || die 2 "쓰는 법: mirrortap state"
     need_win
     lock_state
     case "$LOCK" in
@@ -378,6 +385,7 @@ case "$1" in
       *) die 1 "$LOCKWHY";;
     esac;;
   wait)
+    [ $# -eq 1 ] || die 2 "쓰는 법: mirrortap wait"
     need_win
     # ok: 멈춤. moving: 4초가 지나도 멈추지 않음(종료값은 0).
     settle; case $? in
@@ -390,7 +398,7 @@ case "$1" in
     [ $# -eq 3 ] || die 2 "쓰는 법: mirrortap tap <그림 x> <그림 y>"
     need_int "$2" "$3"
     need_win; need_inside "$2" "$3"; need_phone_area "$2" "$3"; require_unlocked; front_begin
-    act click "$((WX + $2 / WS))" "$((WY + $3 / WS))"; finish $?;;
+    act click "$((WX + $2 / WS))" "$((WY + $3 / WS))" ${BIND[@]+"${BIND[@]}"}; finish $?;;
   tap-text)
     # 화면에서 글을 찾아 그 가운데를 누른다. 줄 전체가 그 글과 똑같을 때만 누른다.
     # 줄의 일부만 맞는 것은 --contains 를 붙였을 때만 누른다. 그때는 그 글의 가운데를 누른다.
@@ -432,14 +440,14 @@ case "$1" in
       [ "$still" = "yes" ] || bail 6 "화면이 바뀌어 그 글이 제자리에 없다: $2. 아무것도 누르지 않았다. 화면을 다시 본다."
     fi
     echo "누른다: $ttext ($tx,$ty)"
-    act click "$((WX + tx / WS))" "$((WY + ty / WS))"; finish $?;;
+    act click "$((WX + tx / WS))" "$((WY + ty / WS))" ${BIND[@]+"${BIND[@]}"}; finish $?;;
   press)
     # 길게 누른다. 기본 800ms.
     [ $# -ge 3 ] && [ $# -le 4 ] || die 2 "쓰는 법: mirrortap press <그림 x> <그림 y> [ms]"
     ms="${4:-800}"; need_int "$2" "$3" "$ms"
     [ "$ms" -ge 100 ] && [ "$ms" -le 5000 ] || die 2 "ms 는 100 에서 5000 사이다: $ms"
     need_win; need_inside "$2" "$3"; need_phone_area "$2" "$3"; require_unlocked; front_begin
-    act press "$((WX + $2 / WS))" "$((WY + $3 / WS))" "$ms"; finish $?;;
+    act press "$((WX + $2 / WS))" "$((WY + $3 / WS))" "$ms" ${BIND[@]+"${BIND[@]}"}; finish $?;;
   home)
     # 마우스를 창 위쪽에 올리면 도구 막대가 뜬다. 그 안의 홈 화면 단추를 누른다.
     # 자리는 창 왼쪽 위에서 잰 고정값이다(창 너비 316 에서 확인). 창 크기가 다르면 key home 을 쓴다.
@@ -449,11 +457,11 @@ case "$1" in
     if [ "$WW" -lt 310 ] || [ "$WW" -gt 322 ] || [ "$WH" -lt "$WW" ]; then
       act key home; finish $?
     fi
-    act hover "$((WX + 158))" "$((WY + 12))" || finish $?
+    act hover "$((WX + 158))" "$((WY + 12))" ${BIND[@]+"${BIND[@]}"} || finish $?
     [ "$DRY" = "1" ] || sleep 1
-    act hover "$((WX + 168))" "$((WY + 14))" || finish $?
+    act hover "$((WX + 168))" "$((WY + 14))" ${BIND[@]+"${BIND[@]}"} || finish $?
     [ "$DRY" = "1" ] || sleep 1
-    act click "$((WX + 240))" "$((WY + 19))"; finish $?;;
+    act click "$((WX + 240))" "$((WY + 19))" ${BIND[@]+"${BIND[@]}"}; finish $?;;
   swipe)
     # 손가락이 움직이는 방향이다. up 은 손가락을 위로 민다(아래 내용이 올라온다).
     # iPhone 미러링은 쓸어 넘기기를 스크롤 신호로 받는다. 마우스 끌기로는 넘어가지 않는다(2026-11-30 확인).
@@ -481,7 +489,7 @@ case "$1" in
     require_unlocked; front_begin
     # 기본 자리는 창 가운데다.
     if [ -n "$sx" ]; then px=$((WX + sx / WS)); py=$((WY + sy / WS)); else px=$((WX + WW / 2)); py=$((WY + WH / 2)); fi
-    act scroll "$px" "$py" "$dx" "$dy"; finish $?;;
+    act scroll "$px" "$py" "$dx" "$dy" ${BIND[@]+"${BIND[@]}"}; finish $?;;
   type)
     # 먼저 tap 으로 입력 칸을 눌러야 한다.
     [ $# -eq 2 ] && [ -n "$2" ] || die 2 "쓰는 법: mirrortap type \"글\""
