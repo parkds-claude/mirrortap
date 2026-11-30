@@ -32,7 +32,12 @@ func num(_ i: Int) -> Double {
 // 2) 를 세 번 물어도 읽지 못하면 "?" 를 돌려준다. 그러면 검사가 거절한다. 1) 하나만 믿고 신호를 보내지 않는다:
 // 그 값이 늦으면 글자가 다른 앱으로 간다. 모르면 하지 않는다.
 // 창 목록의 맨 위 창으로 짐작하지도 않는다: 맥 화면이 잠겨도 뒤의 앱을 맨 앞이라고 한다.
+// 이 질의는 프로그램이 창 서버에 이어져 있어야 답한다. 이어지지 않으면 매번 오류 -25204 를 낸다(2026-12-01 실제 맥).
+// NSApplication.shared 를 한 번 부르면 이어진다. Dock 에 아이콘은 생기지 않는다.
+// 미러링 앱의 AXFrontmost 로 대신 묻지 않는다: 단축키 창이나 암호 창이 키보드를 가져가도 미러링은 맨 앞이라고 답한다.
+let windowServerLink: NSApplication = NSApplication.shared
 func axFocusedBundle() -> String? {
+    _ = windowServerLink
     let sys = AXUIElementCreateSystemWide()
     AXUIElementSetMessagingTimeout(sys, 0.3)
     var app: CFTypeRef?
@@ -41,20 +46,7 @@ func axFocusedBundle() -> String? {
         guard AXUIElementGetPid(el as! AXUIElement, &pid) == .success else { return nil }
         return NSRunningApplication(processIdentifier: pid)?.bundleIdentifier
     }
-    // 시스템에 묻는 길은 실제 맥에서 자주 실패한다(2026-12-01, 오류 -25204, 미러링이 맨 앞일 때도).
-    // 그때는 미러링 앱에 직접 묻는다: "네가 맨 앞이냐". 이것도 그때그때 묻는 값이다.
-    return mirroringSaysFront().map { $0 ? mirroringBundle : notMirroring }
-}
-// 미러링 앱이 스스로 맨 앞이 아니라고 할 때 쓰는 이름. 어떤 앱의 식별 이름과도 같지 않다.
-let notMirroring = "?not-mirroring"
-// 미러링 앱의 AXFrontmost. 앱이 없거나 읽지 못하면 nil.
-func mirroringSaysFront() -> Bool? {
-    guard let m = NSRunningApplication.runningApplications(withBundleIdentifier: mirroringBundle).first else { return nil }
-    let ae = AXUIElementCreateApplication(m.processIdentifier)
-    AXUIElementSetMessagingTimeout(ae, 0.5)
-    var v: CFTypeRef?
-    guard AXUIElementCopyAttributeValue(ae, kAXFrontmostAttribute as CFString, &v) == .success, let b = v as? Bool else { return nil }
-    return b
+    return nil
 }
 // 두 답을 하나로 정한다. 시험할 수 있게 따로 둔다.
 func decideFront(workspace: String, focused: String?) -> String {

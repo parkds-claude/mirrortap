@@ -157,8 +157,6 @@ same "맨 앞 앱: 두 답이 모두 미러링이면 미러링" "$M" bin/act fro
 same "맨 앞 앱: 초점 앱이 다른 앱이면 그 앱" "com.x.other" bin/act fronttest decide "$M" com.x.other
 same "맨 앞 앱: 초점 앱을 못 읽으면 모름(NSWorkspace 하나만 믿지 않음)" "?" bin/act fronttest decide "$M" none
 same "맨 앞 앱: 초점 앱만 미러링이면 미러링이 아님" "com.x.other" bin/act fronttest decide com.x.other "$M"
-same "맨 앞 앱: 미러링이 스스로 맨 앞이 아니라고 하면 미러링이 아님" "?not-mirroring" bin/act fronttest decide "$M" "?not-mirroring"
-same "맨 앞 앱: 다른 앱이 맨 앞이고 미러링도 아니라고 하면 그 앱" "com.x.other" bin/act fronttest decide com.x.other "?not-mirroring"
 expect "맨 앞 앱: 모르면 글자를 치지 않음" 4 bin/act fronttest "?" 0 5
 expect "맨 앞 앱: 모르면 누르지 않음" 5 bin/act fronttest "?" mouse
 
