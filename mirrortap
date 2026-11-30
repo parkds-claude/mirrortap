@@ -7,7 +7,7 @@
 #   MIRRORTAP_IMAGE=<그림>   창을 찍는 대신 이 그림을 쓴다.
 #   MIRRORTAP_WIN="번호 x y 너비 높이 [배율]"   창을 찾는 대신 이 값을 쓴다.
 #   MIRRORTAP_IMAGE_AFTER=<그림>   창을 앞으로 부른 뒤의 화면으로 이 그림을 쓴다(그사이 화면이 바뀐 경우를 시험한다).
-#   MIRRORTAP_LOCKCHECK=clear|found|unknown|norun   창 안의 암호 칸 검사의 답으로 이 값을 쓴다(진짜 창이 없으므로).
+#   MIRRORTAP_LOCKCHECK=clear|found|unknown|norun|noaccess   창 안의 암호 칸 검사의 답으로 이 값을 쓴다(진짜 창이 없으므로).
 #   MIRRORTAP_PERM="accessibility=1 screen=1"   doctor 가 읽는 권한 값으로 이 값을 쓴다(그 맥의 권한에 기대지 않게).
 #   MIRRORTAP_SHOW_BIND=1    연습 출력에 마우스 신호에 묶어 넘길 창 값(--win ...)도 찍는다.
 #   MIRRORTAP_MACLOCKED=0|1|unknown   맥 화면 잠금을 읽은 값으로 이 값을 쓴다.
@@ -78,12 +78,13 @@ mac_lock() {
   "$ACT" maclocked 2>/dev/null || echo unknown
 }
 # 맥 화면이 잠겼거나 잠겼는지 모르면 까닭을 찍고 1 을 돌려준다. 열려 있으면 0.
-MACWHY=""
+# MACSTATE 에는 locked 나 unknown 을 담는다(state 명령이 찍는 말이다).
+MACWHY=""; MACSTATE=""
 mac_locked() {
   case "$(mac_lock)" in
     0) return 1;;
-    1) MACWHY="맥 화면이 잠겨 있다. 사용자가 맥을 직접 풀어야 한다."; return 0;;
-    *) MACWHY="맥 화면이 잠겼는지 읽지 못했다. 잠긴 것으로 보고 하지 않는다. 사용자에게 맥 화면을 확인해 달라고 한다."; return 0;;
+    1) MACSTATE=locked; MACWHY="맥 화면이 잠겨 있다. 사용자가 맥을 직접 풀어야 한다."; return 0;;
+    *) MACSTATE=unknown; MACWHY="맥 화면이 잠겼는지 읽지 못했다. 잠긴 것으로 보고 하지 않는다. 사용자에게 맥 화면을 확인해 달라고 한다."; return 0;;
   esac
 }
 need_win() {
@@ -173,7 +174,7 @@ ax_lock() {
   "$ACT" lockcheck 2>/dev/null || true
 }
 
-# 잠금 상태를 정해 LOCK 에 담고, 그 뜻을 LOCKCODE(종료값)와 LOCKWHY(까닭)에 담는다.
+# 잠금 상태를 정해 LOCK 에 담고(open, locked, unknown, noaccess, nocapture, noread), 그 뜻을 LOCKCODE(종료값)와 LOCKWHY(까닭)에 담는다.
 # state, doctor, 조작 명령이 모두 이 함수를 쓴다. 두 가지를 본다.
 #   1) 화면의 글귀(looks_locked). 미러링의 잠금 글귀가 보이면 잠김이다.
 #   2) 창 안의 암호 칸(ax_lock). 언어와 상관없다. 있으면 잠김, 창 구조를 다 읽지 못하면 모름이다.
@@ -183,7 +184,7 @@ LOCK=""; LOCKCODE=0; LOCKWHY=""
 lock_state() {
   local ax
   # 맥 화면 자체가 잠겨 있으면 볼 것도 없다. 키보드 입력이 맥의 로그인 암호 칸으로 간다.
-  if mac_locked; then LOCK=locked; LOCKCODE=8; LOCKWHY="$MACWHY"; return 0; fi
+  if mac_locked; then LOCK="$MACSTATE"; LOCKCODE=8; LOCKWHY="$MACWHY"; return 0; fi
   ocr_now; case $? in
     0) ;;
     1) LOCK=nocapture; LOCKCODE=1; LOCKWHY="창을 찍지 못해서 잠겼는지 알 수 없다."; return 0;;
@@ -198,6 +199,7 @@ lock_state() {
       found) LOCK=locked;;
       skip) [ -n "$OCRTXT" ] || { LOCK=unknown; LOCKWHY="화면에서 글자를 하나도 읽지 못해서 잠겼는지 알 수 없다. shot 으로 화면을 본다."; };;
       norun) LOCK=unknown; LOCKWHY="iPhone 미러링 앱이 켜져 있지 않아서 잠겼는지 알 수 없다.";;
+      noaccess) LOCK=noaccess; LOCKCODE=9; LOCKWHY="손쉬운 사용 권한이 없어서 잠겼는지 알 수 없다. 시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용에서 이 도구를 부르는 앱을 허용한다."; return 0;;
       *) LOCK=unknown; LOCKWHY="iPhone 미러링 창의 구조를 다 읽지 못해서 잠겼는지 알 수 없다. 잠시 뒤 다시 한다. 또 나면 shot 으로 화면을 보고 사람에게 알린다.";;
     esac
   fi
@@ -225,7 +227,7 @@ require_unlocked() {
 # 마우스 · 키보드 신호는 맨 위 창과 맨 앞 앱으로 간다. 다른 앱 창이 미러링 창을 덮고 있을 수 있다.
 # 그래서 미러링 창을 맨 앞으로 부르고, 신호를 보낸 뒤 쓰던 앱을 다시 맨 앞으로 돌린다.
 PREV=""; OLDPOS=""; FRONTED=0
-BIND=()   # 연습 방식에서는 비어 있다. 펼칠 때는 ${BIND[@]+"${BIND[@]}"} 로 쓴다(이 맥의 bash 3.2 는 set -u 에서 빈 배열을 오류로 본다)
+BIND=()   # 연습 방식에서는 비어 있다(MIRRORTAP_SHOW_BIND 를 준 때만 채운다). 펼칠 때는 ${BIND[@]+"${BIND[@]}"} 로 쓴다(이 맥의 bash 3.2 는 set -u 에서 빈 배열을 오류로 본다)
 front_begin() {
   if [ "$DRY" = "1" ]; then
     # 연습 방식: 창을 부르지 않는다. 부른 뒤의 화면 검사만 똑같이 한다.
@@ -349,6 +351,9 @@ case "$1" in
     rc=0
     case "$perm" in *accessibility=1*) echo "됨    손쉬운 사용 권한";; *) echo "안 됨 손쉬운 사용 권한: 시스템 설정 > 개인정보 보호 및 보안 > 손쉬운 사용"; rc=9;; esac
     case "$perm" in *screen=1*) echo "됨    화면 기록 권한";; *) echo "안 됨 화면 기록 권한: 시스템 설정 > 개인정보 보호 및 보안 > 화면 및 시스템 오디오 녹음"; rc=9;; esac
+    # 맥 화면이 잠겨 있으면 창 목록에 미러링 창이 보이지 않는다. "창이 없다"고 하기 전에 잠금부터 본다.
+    if mac_locked; then echo "안 됨 $MACWHY"; [ $rc -ne 0 ] || rc=8; exit $rc; fi
+    echo "됨    맥 화면이 잠기지 않음"
     find_win; case $? in
       0)
         echo "됨    미러링 창: 위치 $WX,$WY, 크기 ${WW}x${WH}, 배율 $WS"
@@ -401,14 +406,14 @@ case "$1" in
     # ok(0), locked(8), unknown(8). 조작 명령의 잠금 검사와 같은 함수(lock_state)를 쓴다.
     [ $# -eq 1 ] || die 2 "쓰는 법: mirrortap state"
     # 맥 화면이 잠겼으면 창을 찾기 전에 locked 라고 답한다(state 는 늘 ok, locked, unknown 가운데 하나를 찍는다).
-    if mac_locked; then echo "locked"; echo "$MACWHY" >&2; exit 8; fi
+    if mac_locked; then echo "$MACSTATE"; echo "$MACWHY" >&2; exit 8; fi
     need_win
     lock_state
     case "$LOCK" in
       open) echo "ok";;
       locked) echo "locked"; exit 8;;
       unknown) echo "unknown"; echo "$LOCKWHY" >&2; exit 8;;
-      *) die 1 "$LOCKWHY";;
+      *) die "$LOCKCODE" "$LOCKWHY";;
     esac;;
   wait)
     [ $# -eq 1 ] || die 2 "쓰는 법: mirrortap wait"

@@ -53,16 +53,23 @@ expect "swipe 글자 세기는 거절" 2 ./mirrortap swipe up 1 1 PATH
 expect "key 인자 없음은 거절" 2 ./mirrortap key
 
 # 2. 신호 프로그램의 안전 장치 (창이 없는 먼 자리를 쓴다. 검사가 먼저라 마우스는 움직이지 않는다)
-case "$("${TO[@]}" bin/act perm)" in
-  *accessibility=1*)
-    expect "창이 없는 자리 누르기는 거절" 5 bin/act click -90000 -90000
-    expect "창이 없는 자리 올리기는 거절" 5 bin/act hover -90000 -90000
-    expect "창이 없는 자리 길게 누르기는 거절" 5 bin/act press -90000 -90000 500
-    expect "창이 없는 자리 스크롤은 거절" 5 bin/act scroll -90000 -90000 0 100;;
-  *)
-    echo "건너뜀  창이 없는 자리 시험 4개 (이 맥에 손쉬운 사용 권한이 없다)"
-    expect "권한이 없으면 누르기는 종료값 9" 9 bin/act click -90000 -90000;;
-esac
+# 이 네 시험만 이 맥의 상태를 쓴다(손쉬운 사용 권한이 있고 맥 화면이 열려 있어야 한다). 아니면 건너뛰고, 그때의 거절을 본다.
+LIVEPERM="$("${TO[@]}" bin/act perm)"; LIVELOCK="$("${TO[@]}" bin/act maclocked)"
+if [ "$LIVELOCK" != "0" ]; then
+  echo "건너뜀  창이 없는 자리 시험 4개 (이 맥의 화면이 잠겨 있다)"
+  expect "맥 화면이 잠겨 있으면 누르기는 종료값 8" 8 bin/act click -90000 -90000
+else
+  case "$LIVEPERM" in
+    *accessibility=1*)
+      expect "창이 없는 자리 누르기는 거절" 5 bin/act click -90000 -90000
+      expect "창이 없는 자리 올리기는 거절" 5 bin/act hover -90000 -90000
+      expect "창이 없는 자리 길게 누르기는 거절" 5 bin/act press -90000 -90000 500
+      expect "창이 없는 자리 스크롤은 거절" 5 bin/act scroll -90000 -90000 0 100;;
+    *)
+      echo "건너뜀  창이 없는 자리 시험 4개 (이 맥에 손쉬운 사용 권한이 없다)"
+      expect "권한이 없으면 누르기는 종료값 9" 9 bin/act click -90000 -90000;;
+  esac
+fi
 expect "길게 누르기 시간이 범위 밖이면 거절" 2 bin/act press 1 1 99
 
 # 2-1. 가림 판정 (가짜 창 목록. 앞에서 뒤 순서. 신호를 보내지 않는다)
@@ -121,9 +128,14 @@ RC=130 has "끊김: 누르던 마우스를 떼고 끝냄(누름 1 + 뗌 1)" "sun
 RC=11  has "쓸어 넘기다 다른 창이 덮으면 3걸음에서 멈춤" "sunk=3 held=0 down=0" bin/act inttest scrollcover
 RC=13  has "신호를 만들지 못하면 누르지 않고 끝냄" "sunk=0 held=0 down=0" bin/act inttest nomake
 RC=13  has "신호를 만들지 못하면 누르던 키를 떼고 끝냄(누름 1 + 뗌 1)" "sunk=2 held=0 down=0" bin/act inttest nomakeheld
+RC=8  has "맥이 잠긴 채 키를 누르려 하면 신호 0개" "sunk=0 held=0 down=0" bin/act inttest maclockkey
+RC=10 has "키 하나를 누른 뒤 맥이 잠기면 누르던 키를 떼고 멈춤" "sunk=2 held=0 down=0" bin/act inttest maclockmid
+same "맥 잠금 값: 0 은 열림" "open" bin/act locktest 0
+same "맥 잠금 값: 1 은 잠김" "locked" bin/act locktest 1
+same "맥 잠금 값: 읽지 못하면 잠김으로 다룸" "locked" bin/act locktest unknown
 has "맥 화면이 잠겨 있으면 맨 앞 앱은 로그인 창" "com.apple.loginwindow" bin/act inttest maclock
 case "$("${TO[@]}" bin/act maclocked)" in 0|1|unknown) ok "맥 화면 잠금을 읽음(0, 1, unknown 가운데 하나)";; *) bad "맥 화면 잠금의 값이 이상함";; esac
-OUT="$(for k in mouse key scroll held mousedown scrollcover nomake nomakeheld; do "${TO[@]}" bin/act inttest $k 2>&1; done)"
+OUT="$(for k in mouse key scroll held mousedown scrollcover nomake nomakeheld maclockkey maclockmid; do "${TO[@]}" bin/act inttest $k 2>&1; done)"
 case "$OUT" in *"끊김을 놓쳤다"*) bad "끊김: 끊긴 뒤에도 계속 감";; *) ok "끊김: 끊긴 뒤에 계속 간 경우가 없음";; esac
 
 # 창이 그대로인지의 판정 (묶음 명령이 읽은 창이 신호 직전에도 그 자리에 있어야 한다)
@@ -143,8 +155,10 @@ RC=10 has "키: 하나 누른 뒤 맨 앞 앱이 바뀌면 누르던 키를 떼�
 # 맨 앞 앱을 정하는 규칙 (두 답이 다르면 미러링이 아닌 쪽을 믿는다)
 same "맨 앞 앱: 두 답이 모두 미러링이면 미러링" "$M" bin/act fronttest decide "$M" "$M"
 same "맨 앞 앱: 초점 앱이 다른 앱이면 그 앱" "com.x.other" bin/act fronttest decide "$M" com.x.other
-same "맨 앞 앱: 초점 앱을 못 읽으면 NSWorkspace 의 답" "$M" bin/act fronttest decide "$M" none
-same "맨 앞 앱: NSWorkspace 가 다른 앱이면 그 앱" "com.x.other" bin/act fronttest decide com.x.other "$M"
+same "맨 앞 앱: 초점 앱을 못 읽으면 모름(NSWorkspace 하나만 믿지 않음)" "?" bin/act fronttest decide "$M" none
+same "맨 앞 앱: 초점 앱만 미러링이면 미러링이 아님" "com.x.other" bin/act fronttest decide com.x.other "$M"
+expect "맨 앞 앱: 모르면 글자를 치지 않음" 4 bin/act fronttest "?" 0 5
+expect "맨 앞 앱: 모르면 누르지 않음" 5 bin/act fronttest "?" mouse
 
 # 쓸어 넘기기 신호 (만들기만 한다. 걸음마다 자리가 박혔는지, 양의 합이 맞는지 본다)
 same "스크롤 신호: 자리가 박히고 양의 합이 맞음" "steps=10 pinned=1 dx=0 dy=-405" bin/act scrolltest 500 300 0 -405
@@ -258,6 +272,10 @@ expect "맥 잠금: 잠겼으면 누르지 않음" 8 "${ML[@]}" MIRRORTAP_MACLOC
 expect "맥 잠금: 잠겼으면 치지 않음" 8 "${ML[@]}" MIRRORTAP_MACLOCKED=1 ./mirrortap type "abc"
 expect "맥 잠금: 모르면 치지 않음" 8 "${ML[@]}" MIRRORTAP_MACLOCKED=unknown ./mirrortap type "abc"
 RC=8 has "맥 잠금: state 는 locked" "locked" "${ML[@]}" MIRRORTAP_MACLOCKED=1 ./mirrortap state
+RC=8 has "맥 잠금: 읽지 못하면 state 는 unknown" "unknown" "${ML[@]}" MIRRORTAP_MACLOCKED=unknown ./mirrortap state
+RC=8 has "맥 잠금: 점검 명령이 맥이 잠겼다고 함(미러링을 켜라고 하지 않음)" "맥 화면이 잠겨 있다" "${ML[@]}" MIRRORTAP_MACLOCKED=1 MIRRORTAP_PERM="$P_OK" ./mirrortap doctor
+RC=8 has "맥 잠금: 창이 없어도 점검 명령은 맥 잠금을 먼저 알림" "맥 화면이 잠겨 있다" env MIRRORTAP_DRY=1 MIRRORTAP_WIN="x" MIRRORTAP_MACLOCKED=1 MIRRORTAP_PERM="$P_OK" ./mirrortap doctor
+MIRRORTAP_PERM="$P_OK" has "맥 잠금: 열려 있으면 점검 명령이 그렇게 알림" "맥 화면이 잠기지 않음" dry doctor
 RC=8 has "맥 잠금: 창이 없다고 하지 않고 잠겼다고 함" "맥 화면이 잠겨 있다" "${ML[@]}" MIRRORTAP_MACLOCKED=1 ./mirrortap shot
 expect "맥 잠금: 열려 있으면 누름" 0 "${ML[@]}" MIRRORTAP_MACLOCKED=0 ./mirrortap tap 100 100
 expect "연습 방식이 아니면 가짜 맥 잠금 값을 거절" 2 env MIRRORTAP_MACLOCKED=0 ./mirrortap tap 100 100
@@ -277,6 +295,9 @@ expect "글자 없는 화면: 암호 칸이 없으면 열림" 0 "${UNK[@]:0:4}" 
 has    "글자 없는 화면: 암호 칸이 없으면 누름" "연습: act click" "${UNK[@]:0:4}" MIRRORTAP_LOCKCHECK=clear ./mirrortap tap 100 100
 expect "글자 없는 화면: 암호 칸이 있으면 잠김" 8 "${UNK[@]:0:4}" MIRRORTAP_LOCKCHECK=found ./mirrortap tap 100 100
 expect "글자 없는 화면: 창 구조를 못 읽으면 하지 않음" 8 "${UNK[@]:0:4}" MIRRORTAP_LOCKCHECK=unknown ./mirrortap type "abc"
+# 손쉬운 사용 권한이 없어서 창 구조를 못 읽은 것은 잠금 문제가 아니라 권한 문제다(종료값 9)
+expect "권한이 없어 창 구조를 못 읽으면 종료값 9" 9 "${ML[@]}" MIRRORTAP_LOCKCHECK=noaccess ./mirrortap tap 100 100
+RC=9 has "권한이 없으면 state 가 권한을 알려 줌" "손쉬운 사용 권한이 없어서" "${ML[@]}" MIRRORTAP_LOCKCHECK=noaccess ./mirrortap state
 RC=8 has    "잠금: 점검 명령이 잠겼다고 함" "잠겨 있다" "${LOCK[@]:0:4}" MIRRORTAP_PERM="$P_OK" ./mirrortap doctor
 rm -rf "${BLANK:?}"
 

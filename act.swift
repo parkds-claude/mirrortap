@@ -26,11 +26,12 @@ func num(_ i: Int) -> Double {
     return v
 }
 // 누른 채 프로그램이 끊기면 맥의 마우스가 눌린 상태로 남는다. 끊길 때 '손 뗌' 신호를 보낸다.
-// 지금 맨 앞 앱의 식별 이름. 두 가지로 묻고, 둘이 다르면 미러링이 아닌 쪽을 믿는다(더 안전한 쪽).
-//   1) NSWorkspace.frontmostApplication. 실제 폰에서 글자를 여러 개 칠 때 이 값으로 됐다(2026-11-30).
-//      다만 이 값은 실행 고리(run loop)가 돌아야 갱신된다는 지적이 있다. 그래서 읽기 전에 고리를 한 번 돌린다.
-//   2) 손쉬운 사용으로 묻는 "지금 초점이 있는 앱". 그때그때 묻는 값이다. 답을 못 낼 때가 있다(오류 -25204 를 봤다).
-// 2) 가 답을 못 내면 1) 을 쓴다. 창 목록의 맨 위 창으로 짐작하지는 않는다: 맥 화면이 잠겨도 뒤의 앱을 맨 앞이라고 한다.
+// 지금 맨 앞 앱의 식별 이름. 두 가지로 묻고, 둘 다 미러링이라고 할 때만 미러링으로 본다.
+//   1) NSWorkspace.frontmostApplication. 이 값은 실행 고리(run loop)가 돌아야 갱신된다는 지적이 있다. 읽기 전에 고리를 한 번 돌린다.
+//   2) 손쉬운 사용으로 묻는 "지금 초점이 있는 앱". 그때그때 묻는 값이다.
+// 2) 를 세 번 물어도 읽지 못하면 "?" 를 돌려준다. 그러면 검사가 거절한다. 1) 하나만 믿고 신호를 보내지 않는다:
+// 그 값이 늦으면 글자가 다른 앱으로 간다. 모르면 하지 않는다.
+// 창 목록의 맨 위 창으로 짐작하지도 않는다: 맥 화면이 잠겨도 뒤의 앱을 맨 앞이라고 한다.
 func axFocusedBundle() -> String? {
     let sys = AXUIElementCreateSystemWide()
     AXUIElementSetMessagingTimeout(sys, 0.3)
@@ -42,8 +43,9 @@ func axFocusedBundle() -> String? {
 }
 // 두 답을 하나로 정한다. 시험할 수 있게 따로 둔다.
 func decideFront(workspace: String, focused: String?) -> String {
-    guard let f = focused else { return workspace }
+    guard let f = focused else { return "?" }          // 초점 앱을 읽지 못함: 모른다
     if workspace == mirroringBundle && f != mirroringBundle { return f }
+    if workspace != mirroringBundle && f == mirroringBundle { return workspace }
     return workspace
 }
 // 맥 화면이 잠겨 있는지: 1 잠김, 0 열림, nil 모름(세션 값을 읽지 못함). 잠겨 있으면 키보드 입력이 맥의 로그인 암호 칸으로 간다.
@@ -52,7 +54,8 @@ func macLockState() -> Int? {
     return ((d["CGSSessionScreenIsLocked"] as? Bool) == true || (d["CGSSessionScreenIsLocked"] as? Int) == 1) ? 1 : 0
 }
 // 신호를 보내도 되는지로 바꾼 값. 모르면 잠긴 것으로 다룬다(모르면 하지 않는다).
-func macScreenLocked() -> Bool { macLockState() != 0 }
+func lockedFrom(_ state: Int?) -> Bool { state != 0 }
+func macScreenLocked() -> Bool { lockedFrom(macLockState()) }
 // 시험 때는 이 값을 바꿔 끼운다.
 var macLocked: () -> Bool = macScreenLocked
 func liveFrontBundle() -> String {
@@ -60,10 +63,10 @@ func liveFrontBundle() -> String {
     if macLocked() { return "com.apple.loginwindow" }
     RunLoop.current.run(until: Date().addingTimeInterval(0.005))
     let ws = NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "?"
-    // 초점이 있는 앱을 못 읽으면 두 번 더 묻는다. 그래도 못 읽으면 NSWorkspace 의 답을 쓴다.
+    // 초점이 있는 앱을 못 읽으면 두 번 더 묻는다. 그래도 못 읽으면 모르는 것("?")이다.
     var focused = axFocusedBundle()
     var tries = 0
-    while focused == nil && tries < 2 { usleep(30_000); focused = axFocusedBundle(); tries += 1 }
+    while focused == nil && tries < 2 { pause(30_000); focused = axFocusedBundle(); tries += 1 }
     return decideFront(workspace: ws, focused: focused)
 }
 // 시험 때는 이 값을 바꿔 끼운다(act inttest). 보내는 코드 안에 시험용 갈림길을 두지 않으려는 것이다.
@@ -80,7 +83,9 @@ func made(_ e: CGEvent?) -> CGEvent {
     if let e = e, !failMaking { return e }
     releaseHeldKeys()
     if mouseIsDown {
-        send(CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: mouseDownAt, mouseButton: .left))
+        let up = CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp, mouseCursorPosition: mouseDownAt, mouseButton: .left)
+        up?.flags = []
+        send(up)
         mouseIsDown = false
         pause(100_000)
     }
@@ -148,11 +153,13 @@ func frontProblem(front: String, typed: Int, total: Int) -> (Int32, String)? {
     if typed > 0 {
         return (10, "치는 도중 맨 앞 앱이 바뀌었다(\(front)). \(total)글자 가운데 앞의 \(typed)글자만 쳤다. 나머지는 치지 않았다. 다시 칠 때는 화면을 보고 남은 글만 친다.")
     }
+    if front == "?" { return (4, "맨 앞 앱을 읽지 못했다(손쉬운 사용이 초점이 있는 앱을 알려 주지 않았다). 아무 글자도 치지 않았다. 한 번 다시 한다.") }
     return (4, "맨 앞 앱이 iPhone 미러링이 아니다(\(front)). 아무 글자도 치지 않았다.")
 }
 // 마우스 신호를 보내도 되는지 맨 앞 앱으로 본다. 되면 nil. 시험할 수 있게 따로 둔다.
 func mouseFrontProblem(_ front: String) -> String? {
-    front == mirroringBundle ? nil : "맨 앞 앱이 iPhone 미러링이 아니다(\(front))."
+    if front == mirroringBundle { return nil }
+    return front == "?" ? "맨 앞 앱을 읽지 못했다(손쉬운 사용이 초점이 있는 앱을 알려 주지 않았다)." : "맨 앞 앱이 iPhone 미러링이 아니다(\(front))."
 }
 // 누르고 있는 키를 모두 뗀다. 실패해서 끝낼 때 쓴다.
 func releaseHeldKeys() {
@@ -165,7 +172,15 @@ func releaseHeldKeys() {
     if !heldKeys.isEmpty { pause(60_000) }
     heldKeys.removeAll()
 }
+// 맥 화면이 잠겼으면 끝낸다. 아무것도 보내지 않았으면 8, 일부를 보낸 뒤면 10 이다.
+func requireMacUnlocked(sent: String, partial: Bool = false) {
+    if macLocked() {
+        releaseHeldKeys()
+        fail("맥 화면이 잠겨 있다(또는 잠겼는지 읽지 못했다). " + sent + " 사용자가 맥을 직접 풀어야 한다.", partial ? 10 : 8)
+    }
+}
 func requireMirroringFront(typed: Int = 0, total: Int = 0) {
+    requireMacUnlocked(sent: typed > 0 ? "\(total)글자 가운데 앞의 \(typed)글자만 쳤다." : "아무 글자도 치지 않았다.", partial: typed > 0)
     requireAccessibility(partial: typed > 0, sent: typed > 0 ? "\(total)글자 가운데 앞의 \(typed)글자만 쳤다." : "신호를 보내지 않았다.")
     let front = frontBundle()
     if let (code, why) = frontProblem(front: front, typed: typed, total: total) {
@@ -182,6 +197,7 @@ func postKey(_ code: CGKeyCode, down: Bool, flags: CGEventFlags, unicode: [UniCh
     e.flags = flags
     if down {
         stopIfInterrupted()   // 누르는 신호 바로 앞에서 끊김 표시를 본다
+        requireMacUnlocked(sent: keysSent > 0 ? (typedTotal > 0 ? "\(typedTotal)글자 가운데 앞의 \(typedSoFar)글자만 쳤다." : "단축키의 일부 키만 보냈다. 누르던 키는 뗐다.") : "아무 키도 보내지 않았다.", partial: keysSent > 0)
         let front = frontBundle()
         stopIfInterrupted()   // 맨 앞 앱을 묻는 사이에 끊겼으면 누르지 않는다
         if front != mirroringBundle {
@@ -295,6 +311,7 @@ func liveMouseProblem(_ p: CGPoint) -> String? {
 }
 func requireMirroringAt(_ p: CGPoint, moved: Bool = false) {
     let tail = moved ? " 마우스는 그 자리로 옮겼지만 누르지 않았다." : " 마우스 신호를 보내지 않았다."
+    requireMacUnlocked(sent: moved ? "마우스는 그 자리로 옮겼지만 누르지 않았다." : "마우스 신호를 보내지 않았다.")
     requireAccessibility(sent: moved ? "마우스는 그 자리로 옮겼지만 누르지 않았다." : "신호를 보내지 않았다.")
     if let why = liveMouseProblem(p) { fail(why + tail, 5) }
     stopIfInterrupted()
@@ -401,7 +418,7 @@ if let i = winFlagAt {
 let arity: [String: ClosedRange<Int>] = [
     "where": 0...0, "front": 0...0, "perm": 0...0, "lockcheck": 0...0, "maclocked": 0...0,
     "restore": 2...2, "hover": 2...2, "click": 2...2, "press": 3...3, "scroll": 4...4, "type": 1...1, "key": 1...1,
-    "scrolltest": 4...4, "inttest": 1...1,
+    "scrolltest": 4...4, "inttest": 1...1, "locktest": 1...1,
 ]
 if a.count >= 2, let r = arity[a[1]], !r.contains(a.count - 2) {
     fail("\(a[1]) 의 인자 수가 틀리다(받은 것 \(a.count - 2)개). 신호를 보내지 않았다.")
@@ -426,11 +443,12 @@ case "fronttest":
     if let (code, why) = frontProblem(front: a[2], typed: Int(num(3)), total: Int(num(4))) { fail(why, code) }
     print("ok")
 case "inttest":
-    // 쓰는 법: act inttest mouse|key|scroll|scrollcover|held|mousedown|keyfront0|keyfront1|nomake|nomakeheld|maclock   끊김과 멈춤을 본다. 신호를 보내지 않고 센다.
+    // 쓰는 법: act inttest mouse|key|scroll|scrollcover|held|mousedown|keyfront0|keyfront1|nomake|nomakeheld|maclock|maclockkey|maclockmid   끊김과 멈춤을 본다. 신호를 보내지 않고 센다.
     // 진짜 조작이 쓰는 함수(mouse, postKey, postScroll, stopIfInterrupted)를 그대로 부른다.
-    guard a.count == 3 else { fail("쓰는 법: act inttest mouse|key|scroll|scrollcover|held|mousedown|keyfront0|keyfront1|nomake|nomakeheld|maclock") }
+    guard a.count == 3 else { fail("쓰는 법: act inttest mouse|key|scroll|scrollcover|held|mousedown|keyfront0|keyfront1|nomake|nomakeheld|maclock|maclockkey|maclockmid") }
     send = { _ in sunk += 1 }
     pause = { _ in }
+    macLocked = { false }                     // 이 맥의 잠금 상태에 기대지 않는다. 잠금을 보는 경우만 true 로 바꾼다
     var fronts = [mirroringBundle]            // frontBundle 이 차례로 내줄 답. 마지막 답을 되풀이한다
     frontBundle = { fronts.count > 1 ? fronts.removeFirst() : fronts[0] }
     atexit { print("sunk=\(sunk) held=\(heldKeys.count) down=\(mouseIsDown ? 1 : 0)") }
@@ -458,13 +476,21 @@ case "inttest":
         postKey(55, down: true, flags: .maskCommand)
         failMaking = true
         postKey(18, down: true, flags: .maskCommand)
+    case "maclockkey":                                                         // 맥이 잠긴 채 키를 누르려 함: 신호 0개, 종료값 8
+        macLocked = { true }
+        frontBundle = liveFrontBundle
+        postKey(0, down: true, flags: [])
+    case "maclockmid":                                                         // 키 하나를 누른 뒤 맥이 잠김: 누름 1 + 뗌 1 = 2, 종료값 10
+        postKey(55, down: true, flags: .maskCommand)
+        macLocked = { true }
+        postKey(18, down: true, flags: .maskCommand)
     case "maclock":                                                            // 맥 화면이 잠겨 있으면 맨 앞 앱은 로그인 창이다
         macLocked = { true }
         print(liveFrontBundle()); exit(0)
     case "mousedown":                                                          // 마우스를 누른 채 끊김: 누름 1 + 뗌 1 = 2
         mouse(.leftMouseDown, p)
         interrupted = 1; stopIfInterrupted()
-    default: fail("쓰는 법: act inttest mouse|key|scroll|scrollcover|held|mousedown|keyfront0|keyfront1|nomake|nomakeheld|maclock")
+    default: fail("쓰는 법: act inttest mouse|key|scroll|scrollcover|held|mousedown|keyfront0|keyfront1|nomake|nomakeheld|maclock|maclockkey|maclockmid")
     }
     print("끊김을 놓쳤다")   // 여기 오면 안 된다
 case "scrolltest":
@@ -555,7 +581,9 @@ case "covertest":
     } else if let why = coverReason(wl, p, screens: screens, expectId: expectId, bundleOf: { names[$0] ?? "?" }) { fail(why, 5) }
     print("ok")
 case "lockcheck":
-    // 미러링 창에 암호 칸이 있는지만 읽는다. 신호를 보내지 않는다. clear(0), found(8), unknown(8), norun(1).
+    // 미러링 창에 암호 칸이 있는지만 읽는다. 신호를 보내지 않는다. clear(0), found(8), unknown(8), norun(1), noaccess(9).
+    // 손쉬운 사용 권한이 없으면 창 구조를 읽을 수 없다. "모름"과 가려서 알린다.
+    if !AXIsProcessTrusted() { print("noaccess"); exit(9) }
     switch lookAtMirroringLock() {
     case .some(.clear): print("clear")
     case .some(.found): print("found"); exit(8)
@@ -564,8 +592,10 @@ case "lockcheck":
     }
 case "maclocked":
     // 맥 화면이 잠겨 있으면 1, 아니면 0, 읽지 못하면 unknown 을 찍는다. 신호를 보내지 않는다.
-    guard a.count == 2 else { fail("쓰는 법: act maclocked") }
     if let v = macLockState() { print(v) } else { print("unknown") }
+case "locktest":
+    // 쓰는 법: act locktest 0|1|unknown   읽은 값을 신호를 보내도 되는지로 바꾸는 규칙을 본다. 신호를 보내지 않는다.
+    print(lockedFrom(a[2] == "unknown" ? nil : Int(a[2])) ? "locked" : "open")
 case "perm":
     // 권한을 읽기만 한다. 권한 창을 띄우지 않는다.
     print("accessibility=\(AXIsProcessTrusted() ? 1 : 0) screen=\(CGPreflightScreenCaptureAccess() ? 1 : 0)")
