@@ -32,9 +32,29 @@ expect "swipe 글자 세기는 거절" 2 ./mirrortap swipe up 1 1 PATH
 expect "key 인자 없음은 거절" 2 ./mirrortap key
 
 # 2. 신호 프로그램의 안전 장치 (창이 없는 먼 자리를 쓴다. 검사가 먼저라 마우스는 움직이지 않는다)
-expect "창이 없는 자리 누르기는 거절" 5 bin/act click -90000 -90000
-expect "창이 없는 자리 올리기는 거절" 5 bin/act hover -90000 -90000
-expect "창이 없는 자리 스크롤은 거절" 5 bin/act scroll -90000 -90000 0 100
+case "$(bin/act perm)" in
+  *accessibility=1*)
+    expect "창이 없는 자리 누르기는 거절" 5 bin/act click -90000 -90000
+    expect "창이 없는 자리 올리기는 거절" 5 bin/act hover -90000 -90000
+    expect "창이 없는 자리 길게 누르기는 거절" 5 bin/act press -90000 -90000 500
+    expect "창이 없는 자리 스크롤은 거절" 5 bin/act scroll -90000 -90000 0 100;;
+  *)
+    echo "건너뜀  창이 없는 자리 시험 4개 (이 맥에 손쉬운 사용 권한이 없다)"
+    expect "권한이 없으면 누르기는 종료값 9" 9 bin/act click -90000 -90000;;
+esac
+expect "길게 누르기 시간이 범위 밖이면 거절" 2 bin/act press 1 1 99
+
+# 2-1. 가림 판정 (가짜 창 목록. 앞에서 뒤 순서. 신호를 보내지 않는다)
+M=com.apple.ScreenContinuity
+expect "가림: 미러링 창이 맨 위면 통과" 0 bin/act covertest 100 100 "$M:0:0:0:300:600"
+expect "가림: 다른 앱 창이 덮으면 거절" 5 bin/act covertest 100 100 "com.x.app:0:0:0:500:500" "$M:0:0:0:300:600"
+expect "가림: 알림 띠 같은 작은 떠 있는 창도 거절" 5 bin/act covertest 100 100 "com.x.banner:25:50:50:300:80" "$M:0:0:0:300:600"
+expect "가림: 모르는 앱의 큰 막도 거절" 5 bin/act covertest 100 100 "com.x.big:25:0:0:2048:1152" "$M:0:0:0:300:600"
+expect "가림: Dock 의 투명 막은 통과" 0 bin/act covertest 100 100 "com.apple.dock:20:0:0:2048:1152" "$M:0:0:0:300:600"
+expect "가림: Dock 의 보통 창은 거절" 5 bin/act covertest 100 100 "com.apple.dock:0:0:0:2048:1152" "$M:0:0:0:300:600"
+expect "가림: 미러링의 도구 막대 조각은 통과" 0 bin/act covertest 100 20 "$M:3:0:0:300:40" "$M:0:0:0:300:600"
+expect "가림: 미러링 창 밖은 거절" 5 bin/act covertest 900 900 "$M:0:0:0:300:600"
+expect "가림: 사람이 허락한 막은 통과" 0 env MIRRORTAP_PASS_THROUGH=com.x.big bin/act covertest 100 100 "com.x.big:25:0:0:2048:1152" "$M:0:0:0:300:600"
 expect "숫자가 아닌 좌표는 거절" 2 bin/act click nan 1
 expect "너무 큰 좌표는 거절" 2 bin/act click 999999999 1
 expect "모르는 신호 명령은 거절" 2 bin/act explode
@@ -83,7 +103,11 @@ same "쓸어 넘기기 기본 자리는 창 가운데" "연습: act scroll 1158 
 same "쓸어 넘기기 자리와 세기" "연습: act scroll 1050 150 250 0" dry swipe right 100 100 250
 same "글자 치기" "연습: act type 가나 ab" dry type "가나 ab"
 has  "글자로 누르기: 보내기" "연습: act click 1249 449" dry tap-text "보내기"
-has  "글자로 누르기: 일부만 맞아도 하나면 누름" "카카오톡" dry tap-text "카카오"
+expect "글자로 누르기: 일부만 맞는 글은 그냥은 누르지 않음" 6 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-screen.png" ./mirrortap tap-text "카카오"
+has  "글자로 누르기: 일부만 맞는 글을 알려 줌" "--contains" dry tap-text "카카오"
+has  "글자로 누르기: --contains 는 그 글의 가운데를 누름" "연습: act click 1185 625" dry tap-text "카카오" --contains
+has  "글 찾기: 찾는 글에 역사선이 있어도 오류 없이 없다고 함" "화면에 그 글이 없다" dry find 'a\tb'
+expect "글자로 누르기: 빈 글은 거절" 2 env MIRRORTAP_DRY=1 ./mirrortap tap-text ""
 expect "글자로 누르기: 없는 글은 거절" 6 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-screen.png" ./mirrortap tap-text "없는글자"
 expect "글자로 누르기: 두 군데면 누르지 않음" 7 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-dup.png" ./mirrortap tap-text "확인"
 IMG="$FX/fake-dup.png" has "글자로 누르기: 둘째를 고름" "연습: act click 1157 649" dry tap-text "확인" 2
@@ -92,6 +116,23 @@ has  "글 찾기" "카카오톡" dry find "카카오"
 expect "글 찾기: 없으면 종료값 6" 6 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-screen.png" ./mirrortap find "없는글자"
 has  "글자 읽기 JSON" '"items"' dry text --json
 same "상태: 열림" "ok" dry state
+same "쓸어 넘기기: 숫자 하나는 세기" "연습: act scroll 1158 447 0 -500" dry swipe up 500
+same "쓸어 넘기기: 숫자 둘은 자리" "연습: act scroll 1050 150 0 400" dry swipe down 100 100
+expect "쓸어 넘기기: 음수 세기는 거절" 2 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" ./mirrortap swipe up -400
+expect "쓸어 넘기기: 너무 큰 세기는 거절" 2 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" ./mirrortap swipe up 3001
+expect "누르기: 그림 밖 좌표는 거절" 2 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-screen.png" ./mirrortap tap 700 100
+expect "누르기: 음수 좌표는 거절" 2 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-screen.png" ./mirrortap tap -5 100
+expect "길게 누르기: 시간이 범위 밖이면 거절" 2 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" ./mirrortap press 10 10 5001
+expect "키: 모르는 이름은 거절" 2 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" ./mirrortap key paste
+same "키: 홈 단축키" "연습: act key home" dry key home
+expect "글자 치기: 빈 글은 거절" 2 env MIRRORTAP_DRY=1 ./mirrortap type ""
+same "글자 치기: -- 뒤는 옵션으로 읽지 않음" "연습: act type --shot" dry type -- "--shot"
+expect "--shot 은 보는 명령에 붙이면 거절" 2 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-screen.png" ./mirrortap state --shot /tmp/x.png
+expect "--contains 는 다른 명령에 붙이면 거절" 2 env MIRRORTAP_DRY=1 ./mirrortap tap 1 1 --contains
+
+# 5-1. 시험용 변수는 연습 방식에서만 받는다 (가짜 그림으로 잠금 검사를 속이지 못하게)
+expect "연습 방식이 아니면 가짜 그림을 거절" 2 env MIRRORTAP_IMAGE="$FX/fake-screen.png" ./mirrortap type "abc"
+expect "연습 방식이 아니면 가짜 창을 거절" 2 env MIRRORTAP_WIN="1 1000 100 316 695 2" ./mirrortap tap 10 10
 
 # 6. 잠금 화면: 어떤 조작도 하지 않는다
 LOCK=(env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-locked.png" ./mirrortap)
@@ -103,6 +144,7 @@ expect "잠금: 쓸어 넘기기 거절" 8 "${LOCK[@]}" swipe up
 expect "잠금: 길게 누르기 거절" 8 "${LOCK[@]}" press 100 100
 expect "잠금: 홈 거절" 8 "${LOCK[@]}" home
 expect "잠금: 글자로 누르기 거절" 8 "${LOCK[@]}" tap-text "암호"
+expect "잠금: 단축키 거절" 8 "${LOCK[@]}" key home
 
 # 7. 자리 표시와 조작 뒤 찍기
 T="$(mktemp -d "${TMPDIR:-/tmp}/mirrortap-test.XXXXXX")"
@@ -110,6 +152,7 @@ dry mark 498 699 "$T/mark.png" >/dev/null 2>&1; [ -s "$T/mark.png" ] && ok "자�
 expect "자리 표시: 그림 밖 좌표는 거절" 2 env MIRRORTAP_DRY=1 MIRRORTAP_WIN="1 1000 100 316 695 2" MIRRORTAP_IMAGE="$FX/fake-screen.png" ./mirrortap mark 5000 10 "$T/x.png"
 dry tap 200 400 --shot "$T/after.png" >/dev/null 2>&1; [ -s "$T/after.png" ] && ok "조작 뒤 찍기 그림이 생김" || bad "조작 뒤 찍기 그림이 없음"
 expect "--shot 뒤에 경로가 없으면 거절" 2 env MIRRORTAP_DRY=1 ./mirrortap tap 1 1 --shot
+[ "$(stat -f '%Lp' "$T/after.png")" = "600" ] && ok "찍은 그림은 만든 사람만 읽음" || bad "찍은 그림의 권한이 600 이 아님"
 rm -rf "${T:?}"
 
 echo "----"
