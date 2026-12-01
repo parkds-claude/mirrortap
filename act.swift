@@ -400,9 +400,11 @@ func lookAtMirroringLock() -> LockLook? {
     return lookForSecureField(el, 0, read: { readAX($0, expired: expired) }, expired: expired)
 }
 // partial: 이미 일부를 보냈으면 true. 그때는 종료값 10 을 낸다(8 은 아무것도 보내지 않았다는 뜻이다).
+// 시험 때는 이 값을 바꿔 끼운다(act inttest). 시험이 미러링 앱이 켜져 있는지에 기대지 않게 한다.
+var lockLook: () -> LockLook? = lookAtMirroringLock
 func requireNoPasswordField(sent: String, partial: Bool = false) {
     let code: Int32 = partial ? 10 : 8
-    switch lookAtMirroringLock() {
+    switch lockLook() {
     case .some(.clear): stopIfInterrupted(); return
     case .none:
         releaseHeldKeys()
@@ -458,6 +460,7 @@ case "inttest":
     send = { _ in sunk += 1 }
     pause = { _ in }
     macLocked = { false }                     // 이 맥의 잠금 상태에 기대지 않는다. 잠금을 보는 경우만 true 로 바꾼다
+    lockLook = { .clear }                     // 미러링 앱이 켜져 있는지에 기대지 않는다
     var fronts = [mirroringBundle]            // frontBundle 이 차례로 내줄 답. 마지막 답을 되풀이한다
     frontBundle = { fronts.count > 1 ? fronts.removeFirst() : fronts[0] }
     atexit { print("sunk=\(sunk) held=\(heldKeys.count) down=\(mouseIsDown ? 1 : 0)") }
